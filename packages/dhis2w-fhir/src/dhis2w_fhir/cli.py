@@ -1783,7 +1783,7 @@ def generate_load_set_command(
         int,
         typer.Option(
             "--per-target",
-            min=1,
+            ge=1,
             help="How many synthetic responses each questionnaire target contributes.",
         ),
     ] = DEFAULT_LOAD_SET_PER_TARGET,
@@ -4279,7 +4279,7 @@ def doctor_command(
     ] = False,
     samples: Annotated[
         int,
-        typer.Option("--samples", min=0, help="How many resources per family the oracle deep-compares."),
+        typer.Option("--samples", ge=0, help="How many resources per family the oracle deep-compares."),
     ] = DEFAULT_ORACLE_SAMPLES,
     progress: ProgressOption = True,
 ) -> None:

@@ -66,7 +66,8 @@ async def viewer_client(viewer_app: FastAPI) -> AsyncIterator[httpx2.AsyncClient
 def _response_entry(body: dict[str, Any]) -> dict[str, Any]:
     """The QuestionnaireResponse entry of one CapabilityStatement."""
     entries = body["rest"][0]["resource"]
-    return next(entry for entry in entries if entry["type"] == "QuestionnaireResponse")
+    response_entry: dict[str, Any] = next(entry for entry in entries if entry["type"] == "QuestionnaireResponse")
+    return response_entry
 
 
 async def test_a_submission_is_refused_in_fhirs_own_terms_naming_the_key(
