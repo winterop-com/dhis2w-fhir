@@ -251,6 +251,10 @@ test('typing in the filter with an unresolved ?unit= does not re-frame the map',
 test('a right-click on a shape drills straight down, with no popup in between', async ({ page }) => {
     const map = await openMap(page, '/#/organisation-units')
 
+    // The click lands on whatever is under it, so it waits for the camera to arrive at the root.
+    await expect
+        .poll(() => settledZoom(map), { timeout: MAP_READY_TIMEOUT })
+        .toBeGreaterThan(3)
     await map.locator('canvas').click({ button: 'right' })
 
     await expect.poll(() => page.url()).toMatch(/#\/organisation-units\?unit=ImspTQPwCqd$/)
