@@ -23,12 +23,14 @@ from dhis2w_fhir_engine.r4.resources import (
     Condition,
     Element,
     Extension,
+    FhirBase,
     HumanName,
     Identifier,
     JsonResource,
     Location,
     Narrative,
     Observation,
+    OperationOutcome,
     Organization,
     Parameters,
     ParametersParameter,
@@ -58,7 +60,7 @@ type ResourceModel = (
 )
 
 
-def _emit(model: ResourceModel) -> dict[str, Any]:
+def _emit(model: FhirBase) -> dict[str, Any]:
     """Serialise a model the way the emitter writes it, back into a plain JSON document."""
     dumped: dict[str, Any] = json.loads(model.model_dump_json(exclude_none=True, by_alias=True))
     return dumped
@@ -438,7 +440,7 @@ def test_an_observation_carries_a_dhis2_value_as_the_string_dhis2_sent() -> None
         pytest.param(Composition, {"resourceType": "Composition", "titel": "typo"}, id="composition"),
         pytest.param(Condition, {"resourceType": "Condition", "severity": {}}, id="condition"),
         pytest.param(AllergyIntolerance, {"resourceType": "AllergyIntolerance", "reaction": []}, id="allergy"),
-        pytest.param(Observation, {"resourceType": "Observation", "valueQuantity": {}}, id="observation"),
+        pytest.param(Observation, {"resourceType": "Observation", "component": []}, id="observation"),
     ],
 )
 def test_the_document_resources_reject_the_elements_they_do_not_carry(
@@ -459,3 +461,138 @@ def test_an_allergy_intolerance_asserts_absence_without_the_removed_code_system(
     assert emitted["code"]["coding"][0]["system"] == "http://snomed.info/sct"
     assert emitted["code"]["coding"][0]["code"] == "1287211007"
     assert "clinicalStatus" not in emitted
+
+
+_QUANTITY = {"value": 72.5, "unit": "kg", "system": "http://unitsofmeasure.org", "code": "kg"}
+
+
+def _observation(**value: Any) -> dict[str, Any]:
+    """One weight observation carrying the `value[x]` given."""
+    return {
+        "resourceType": "Observation",
+        "id": "o1",
+        "status": "final",
+        "code": {"coding": [{"system": "http://loinc.org", "code": "29463-7"}]},
+        **value,
+    }
+
+
+@pytest.mark.parametrize(
+    ("model_type", "document"),
+    [
+        pytest.param(Observation, _observation(valueQuantity=_QUANTITY), id="quantity"),
+        pytest.param(Observation, _observation(valueQuantity={"value": 3, "comparator": "<"}), id="whole_quantity"),
+        pytest.param(Observation, _observation(valueRange={"low": _QUANTITY, "high": _QUANTITY}), id="range"),
+        pytest.param(Observation, _observation(valueRatio={"numerator": {"value": 1}}), id="ratio"),
+        pytest.param(
+            Observation,
+            _observation(valueSampledData={"origin": {"value": 0}, "period": 10, "dimensions": 1, "data": "1 2 E"}),
+            id="sampled_data",
+        ),
+        pytest.param(Observation, _observation(valueTime="08:30:00"), id="time"),
+        pytest.param(Observation, _observation(valueDateTime="2024-05-01"), id="date_time"),
+        pytest.param(Observation, _observation(valuePeriod={"start": "2024-05-01"}), id="period"),
+        pytest.param(Patient, {"resourceType": "Patient", "deceasedBoolean": False}, id="not_deceased"),
+        pytest.param(Patient, {"resourceType": "Patient", "deceasedDateTime": "2024-05-01"}, id="deceased_on"),
+        pytest.param(
+            Bundle,
+            {
+                "resourceType": "Bundle",
+                "type": "transaction",
+                "entry": [
+                    {
+                        "resource": {"resourceType": "Patient"},
+                        "request": {"method": "POST", "url": "Patient", "ifNoneExist": "identifier=1"},
+                    }
+                ],
+            },
+            id="transaction",
+        ),
+        pytest.param(
+            Bundle,
+            {
+                "resourceType": "Bundle",
+                "type": "transaction-response",
+                "entry": [
+                    {
+                        "response": {
+                            "status": "201 Created",
+                            "location": "Patient/1/_history/1",
+                            "etag": 'W/"1"',
+                            "outcome": {"resourceType": "OperationOutcome", "issue": []},
+                        }
+                    }
+                ],
+            },
+            id="transaction_response",
+        ),
+        pytest.param(
+            Bundle,
+            {
+                "resourceType": "Bundle",
+                "id": "s1",
+                "meta": {"versionId": "1", "lastUpdated": "2024-05-01T10:00:00.000+00:00"},
+                "type": "searchset",
+                "total": 1,
+                "entry": [{"resource": {"resourceType": "Patient"}, "search": {"mode": "match", "score": 0.5}}],
+            },
+            id="searchset",
+        ),
+        pytest.param(
+            OperationOutcome,
+            {
+                "resourceType": "OperationOutcome",
+                "text": {"status": "generated", "div": "<div>Patient.name: minimum required = 1</div>"},
+                "issue": [
+                    {
+                        "severity": "error",
+                        "code": "required",
+                        "location": ["Patient.name"],
+                        "expression": ["Patient.name"],
+                    }
+                ],
+            },
+            id="operation_outcome",
+        ),
+    ],
+)
+def test_the_documents_a_server_answers_with_round_trip(model_type: type[FhirBase], document: dict[str, Any]) -> None:
+    """Each document is valid R4, and the closed model names every element of it."""
+    assert _emit(model_type.model_validate(document)) == document
+
+
+def test_reading_a_document_keeps_the_elements_no_model_names() -> None:
+    """A stored Patient carries elements beyond the model, and they stay beside the ones it names."""
+    document = {
+        "resourceType": "Patient",
+        "id": "p1",
+        "meta": {"versionId": "3", "source": "#request"},
+        "name": [{"use": "official", "family": "Kamara"}],
+        "maritalStatus": {"text": "Married"},
+    }
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        Patient.model_validate(document)
+
+    patient = Patient.read_document(document)
+
+    assert patient.model_extra == {"maritalStatus": {"text": "Married"}}
+    assert patient.name is not None
+    assert patient.name[0].family == "Kamara"
+    assert patient.name[0].model_extra == {"use": "official"}
+    assert patient.meta is not None
+    assert patient.meta.model_extra == {"source": "#request"}
+
+
+def test_reading_a_document_still_validates_the_elements_the_model_names() -> None:
+    """An open read is not an unchecked one: a wrong type or resource type is refused."""
+    with pytest.raises(ValueError, match="active"):
+        Patient.read_document({"resourceType": "Patient", "active": "perhaps"})
+    with pytest.raises(ValueError, match="resourceType"):
+        Patient.read_document({"resourceType": "Observation"})
+
+
+def test_a_document_read_openly_is_written_with_the_named_elements_alone() -> None:
+    """What a dump leaves out is what the model does not name; a verbatim copy is a `JsonResource`."""
+    document = {"resourceType": "Patient", "id": "p1", "maritalStatus": {"text": "Married"}}
+    assert _emit(Patient.read_document(document)) == {"resourceType": "Patient", "id": "p1"}
+    assert _emit(JsonResource.read_document(document)) == document

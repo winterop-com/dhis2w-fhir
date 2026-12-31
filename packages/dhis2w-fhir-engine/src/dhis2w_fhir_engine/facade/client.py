@@ -392,7 +392,7 @@ class FacadeClient:
         """
         parameters = (query or ResourceQuery()).to_query_parameters()
         answered = await self._request("GET", f"/{resource_type}", params=parameters)
-        return Bundle.model_validate(answered.json())
+        return Bundle.read_document(answered.json())
 
     async def resolve(self, canonical: str) -> JsonResource | None:
         """The one resource a canonical url names, looked for across every type that declares `url`.
@@ -531,7 +531,7 @@ def _capture_payload(questionnaire_response: QuestionnaireResponse | Mapping[str
 
 def _receipt(answered: httpx2.Response) -> CaptureReceipt:
     """Read an accepted capture's answer: the id off the header, the note and the warnings off the body."""
-    outcome = OperationOutcome.model_validate(answered.json())
+    outcome = OperationOutcome.read_document(answered.json())
     issues = tuple(outcome.issue or ())
     location = answered.headers.get("location", "")
     note = next((issue.diagnostics for issue in issues if issue.severity == _INFORMATION_SEVERITY), None)
@@ -562,6 +562,6 @@ def _parse_outcome(answered: httpx2.Response) -> OperationOutcome | None:
     if not isinstance(body, dict) or body.get("resourceType") != "OperationOutcome":
         return None
     try:
-        return OperationOutcome.model_validate(body)
+        return OperationOutcome.read_document(body)
     except ValidationError:
         return None

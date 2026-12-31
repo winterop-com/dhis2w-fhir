@@ -17,6 +17,9 @@ does not name is a typo or an element these models do not carry, and either way 
 rather than something to carry silently. `JsonResource` is the single exception: it is the open
 carrier for a wire document that is passed through verbatim.
 
+Closed is the contract for a document this workspace writes or accepts. A document another server
+wrote may carry any element R4 defines, and `Model.read_document(payload)` is how that one is read.
+
 The terminology models next door in `dhis2w_fhir_engine.r4.terminology` are a separate, open family
 shaped for the terminology-service operations, so `Coding`, `CodeableConcept`, and `ValueSet` exist
 in both places and neither is re-exported from `dhis2w_fhir_engine.r4` - import each from its module.
@@ -25,7 +28,8 @@ in both places and neither is re-exported from `dhis2w_fhir_engine.r4` - import 
 from __future__ import annotations
 
 import json
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal, Self
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
@@ -42,6 +46,24 @@ class FhirBase(BaseModel):
     """Pydantic carrier for every schema here - frozen, alias-aware, closed to unknown keys. Not a FHIR type."""
 
     model_config = ConfigDict(frozen=True, populate_by_name=True, extra="forbid")
+
+    @classmethod
+    def read_document(cls, document: Mapping[str, Any]) -> Self:
+        """Read a document another system wrote, keeping the elements this model does not name.
+
+        An unnamed element is no error here, at any depth: it is on the `model_extra` of the element
+        that carried it, as plain JSON. The elements the model does name are validated as always.
+
+        An expression evaluated over the model reaches the unnamed elements too. A dump of the model
+        writes the named ones alone, so a document to pass on unchanged is a `JsonResource`.
+
+        Args:
+            document: The parsed JSON of the resource or element
+
+        Returns:
+            The model, with whatever it does not name on `model_extra`
+        """
+        return cls.model_validate(document, extra="allow")
 
 
 class Element(FhirBase):
@@ -78,8 +100,10 @@ class Coding(Element):
 
 
 class Meta(Element):
-    """`Resource.meta` - the profiles a generated instance claims conformance to, and the tags classifying it."""
+    """`Resource.meta` - the profiles an instance claims conformance to, its tags, and the version a server gave it."""
 
+    versionId: str | None = None
+    lastUpdated: str | None = None
     profile: list[str] | None = None
     tag: list[Coding] | None = None
 
@@ -146,6 +170,46 @@ class Period(Element):
 
     start: str | None = None
     end: str | None = None
+
+
+class Quantity(Element):
+    """A measured amount - a number with the unit it is in, coded where `system` and `code` say so.
+
+    `value` is `int | float` for the reason `Extension.valueDecimal` is: a whole number keeps its
+    wire spelling.
+    """
+
+    value: int | float | None = None
+    comparator: Literal["<", "<=", ">=", ">"] | None = None
+    unit: str | None = None
+    system: str | None = None
+    code: str | None = None
+
+
+class Range(Element):
+    """A set of values between two quantities, both included."""
+
+    low: Quantity | None = None
+    high: Quantity | None = None
+
+
+class Ratio(Element):
+    """One quantity over another, such as a titre or a rate."""
+
+    numerator: Quantity | None = None
+    denominator: Quantity | None = None
+
+
+class SampledData(Element):
+    """A series of measurements taken at a fixed interval, written as one string in `data`."""
+
+    origin: Quantity | None = None
+    period: int | float | None = None
+    factor: int | float | None = None
+    lowerLimit: int | float | None = None
+    upperLimit: int | float | None = None
+    dimensions: int | None = None
+    data: str | None = None
 
 
 class Narrative(Element):
@@ -354,6 +418,8 @@ class Patient(DomainResource):
         validation_alias=AliasChoices("_birthDate", "birthDate_element"),
         serialization_alias="_birthDate",
     )
+    deceasedBoolean: bool | None = None
+    deceasedDateTime: str | None = None
     address: list[Address] | None = None
     managingOrganization: Reference | None = None
 
@@ -398,9 +464,10 @@ class AllergyIntolerance(DomainResource):
 class Observation(DomainResource):
     """A FHIR R4 Observation - one recorded value, coded as whatever code system stated the question.
 
-    `value[x]` here is the string and the concept: a DHIS2 data value arrives as the string DHIS2
-    sent, and a `Quantity` would need a unit and a unit system nobody has stated for a DHIS2 data
-    element. `dataAbsentReason` is the element R4 gives an observation made with no value.
+    `value[x]` carries every R4 choice, of which an observation states at most one. An observation
+    written from a DHIS2 data value uses the string or the concept: the value arrives as the string
+    DHIS2 sent, and a `Quantity` would need a unit and a unit system nobody has stated for a DHIS2
+    data element. `dataAbsentReason` is the element R4 gives an observation made with no value.
     """
 
     resourceType: Literal["Observation"] = "Observation"
@@ -428,10 +495,17 @@ class Observation(DomainResource):
     effectiveDateTime: str | None = None
     issued: str | None = None
     performer: list[Reference] | None = None
+    valueQuantity: Quantity | None = None
+    valueCodeableConcept: CodeableConcept | None = None
     valueString: str | None = None
     valueBoolean: bool | None = None
     valueInteger: int | None = None
-    valueCodeableConcept: CodeableConcept | None = None
+    valueRange: Range | None = None
+    valueRatio: Ratio | None = None
+    valueSampledData: SampledData | None = None
+    valueTime: str | None = None
+    valueDateTime: str | None = None
+    valuePeriod: Period | None = None
     dataAbsentReason: CodeableConcept | None = None
 
 
@@ -831,6 +905,9 @@ class OperationOutcomeIssue(BackboneElement):
     ) = None
     details: CodeableConcept | None = None
     diagnostics: str | None = None
+    location: list[str] | None = None
+    """Where the problem is, as an XPath. R4 deprecates it for `expression`, and servers still fill it."""
+
     expression: list[str] | None = None
 
 
@@ -839,6 +916,8 @@ class OperationOutcome(DomainResource):
 
     resourceType: Literal["OperationOutcome"] = "OperationOutcome"
     id: str | None = None
+    meta: Meta | None = None
+    text: Narrative | None = None
     issue: list[OperationOutcomeIssue] | None = None
 
 
@@ -888,6 +967,7 @@ class Parameters(Resource):
 
     resourceType: Literal["Parameters"] = "Parameters"
     id: str | None = None
+    meta: Meta | None = None
     parameter: list[ParametersParameter] | None = None
 
 
@@ -940,14 +1020,43 @@ class BundleEntrySearch(BackboneElement):
     """`Bundle.entry.search` - why an entry is in a search result set."""
 
     mode: Literal["match", "include", "outcome"] | None = None
+    score: int | float | None = None
+
+
+class BundleEntryRequest(BackboneElement):
+    """`Bundle.entry.request` - the interaction a batch or transaction asks for, or a history records."""
+
+    method: Literal["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"] | None = None
+    url: str | None = None
+    ifNoneMatch: str | None = None
+    ifModifiedSince: str | None = None
+    ifMatch: str | None = None
+    ifNoneExist: str | None = None
+
+
+class BundleEntryResponse(BackboneElement):
+    """`Bundle.entry.response` - what the server did with one entry of a batch or transaction."""
+
+    status: str | None = None
+    location: str | None = None
+    etag: str | None = None
+    lastModified: str | None = None
+    outcome: JsonResource | None = None
 
 
 class BundleEntry(BackboneElement):
-    """`Bundle.entry` - one resource in a bundle, at the URL it is served from."""
+    """`Bundle.entry` - one resource in a bundle, at the URL it is served from.
 
+    `request` and `response` belong to the bundle's type: R4 requires `request` in a batch, a
+    transaction and a history, `response` in the two answers and a history, and allows neither elsewhere.
+    """
+
+    link: list[BundleLink] | None = None
     fullUrl: str | None = None
     resource: JsonResource | None = None
     search: BundleEntrySearch | None = None
+    request: BundleEntryRequest | None = None
+    response: BundleEntryResponse | None = None
 
 
 class Bundle(Resource):
@@ -959,6 +1068,7 @@ class Bundle(Resource):
 
     resourceType: Literal["Bundle"] = "Bundle"
     id: str | None = None
+    meta: Meta | None = None
     identifier: Identifier | None = None
     timestamp: str | None = None
     type: (

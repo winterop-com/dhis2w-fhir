@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 import pytest
+from pydantic import BaseModel, Field
 
 from dhis2w_fhir_engine import CQLEvaluator, EvaluationContext, FHIRPathEvaluator, InMemoryDataSource
 from dhis2w_fhir_engine.evaluation.cql.context import EncounterContext, PatientContext
@@ -190,6 +191,52 @@ def test_ingesting_a_model_never_reaches_back_into_the_caller_s_model() -> None:
     assert model.gender == "female"
     assert model.name is not None
     assert model.name[0].given == ["Aminata", "Fatu"]
+
+
+def test_an_expression_reaches_the_elements_an_open_read_kept() -> None:
+    """A model read from another server's document evaluates as the document does, at every depth."""
+    document = {
+        "resourceType": "Patient",
+        "id": "p1",
+        "name": [{"family": "Kamara"}, {"use": "nickname", "text": "Ami"}],
+        "birthDate": "2024-06-01",
+        "_birthDate": {"extension": [{"url": "http://example.org/x", "valueUrl": "http://example.org/y"}]},
+        "maritalStatus": {"coding": [{"code": "M"}]},
+    }
+    patient = Patient.read_document(document)
+
+    assert as_resource_dict(patient) == document
+    evaluator = FHIRPathEvaluator()
+    for expression in ("Patient.maritalStatus.coding.code = 'M'", "Patient.name.where(use = 'nickname').text = 'Ami'"):
+        assert evaluator.evaluate(expression, patient) == [True]
+
+
+def test_ingesting_an_open_read_shares_nothing_with_the_model() -> None:
+    """The document is a fresh structure down to the elements the model does not name."""
+    patient = Patient.read_document({"resourceType": "Patient", "maritalStatus": {"text": "Married"}})
+    ingested = as_resource_dict(patient)
+    assert ingested is not None
+    ingested["maritalStatus"]["text"] = "changed"
+    assert patient.model_extra == {"maritalStatus": {"text": "Married"}}
+
+
+def test_a_model_of_the_caller_s_own_is_dumped_as_it_dumps_itself() -> None:
+    """The boundary takes any pydantic model: a field it leaves out of its dump stays out, and lists may mix."""
+
+    class Note(BaseModel):
+        """A closed part, as a caller might write one."""
+
+        text: str
+
+    class OwnResource(BaseModel):
+        """A resource no model here describes."""
+
+        resourceType: str = "Basic"
+        internal: Note = Field(default=Note(text="private"), exclude=True)
+        parts: list[Note | str | None] = Field(default=[None, "plain", Note(text="typed")], serialization_alias="part")
+
+    resource = OwnResource()
+    assert as_resource_dict(resource) == {"resourceType": "Basic", "part": [None, "plain", {"text": "typed"}]}
 
 
 def test_the_boundary_helpers_pass_a_dict_through_untouched() -> None:
