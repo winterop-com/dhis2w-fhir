@@ -228,6 +228,37 @@ general case - it folds a collection with an expression of your own, reading
 `$this` and `$total` on each step. The four above are the folds people actually
 write, spelled out.
 
+### Arithmetic keeps its type
+
+`+`, `-`, `*` and `mod` over two whole numbers answer a whole number, so
+`(1 + 1) is Integer` is `true`. A decimal on either side makes the answer a decimal.
+Two operators name their own result: `/` always answers a decimal, `4 / 2` included,
+and `div` always answers a whole number.
+
+### Names from outside the expression
+
+`%name` reads a value the expression did not navigate to. `%resource`,
+`%rootResource` and `%context` are the resource being evaluated, `%sct`, `%loinc` and
+`%ucum` are code systems, and FHIR builds two families of canonical URL from a
+prefix: ``%`vs-observation-status` `` is the HL7 value set of that name and
+``%`ext-patient-birthTime` `` the HL7 extension. Your own go on the context:
+
+```python
+from dhis2w_fhir_engine import EvaluationContext, FHIRPathEvaluator
+
+context = EvaluationContext(resource=patient)
+context.set_constant("wanted", "female")
+FHIRPathEvaluator().evaluate("gender = %wanted", patient, context)
+```
+
+A name nobody defined raises a `FHIRPathError` that says which, so a misspelling does
+not pass as an expression that matched nothing. A name set to `None` is defined, and
+reads as empty.
+
+`$this` is the item a function such as `where()` or `select()` is looking at. Outside
+one it is the input itself, item by item, so over a list `$this.name` answers what
+`name` does.
+
 ## Navigating a Bundle
 
 A `Bundle` is the shape a FHIR server hands back a set of resources in. Every

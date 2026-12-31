@@ -75,7 +75,12 @@ class FHIRPathEvaluator:
 
         # Evaluate
         visitor = FHIRPathEvaluatorVisitor(ctx, input_collection)
-        return visitor.evaluate(tree)
+        try:
+            return visitor.evaluate(tree)
+        finally:
+            # A context outlives one evaluation, and the $this bound for this one must not
+            if input_collection:
+                ctx.pop_this()
 
     def evaluate_boolean(
         self,

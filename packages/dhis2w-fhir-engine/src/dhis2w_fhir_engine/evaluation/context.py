@@ -131,11 +131,31 @@ class EvaluationContext:
         "sct": "http://snomed.info/sct",
         "loinc": "http://loinc.org",
         "ucum": "http://unitsofmeasure.org",
-        "vs-administrative-gender": "http://hl7.org/fhir/ValueSet/administrative-gender",
     }
 
+    # The two families FHIR defines by prefix: %`vs-[name]` and %`ext-[name]` are HL7 canonical URLs
+    _CANONICAL_PREFIXES: dict[str, str] = {
+        "vs-": "http://hl7.org/fhir/ValueSet/",
+        "ext-": "http://hl7.org/fhir/StructureDefinition/",
+    }
+
+    def has_constant(self, name: str) -> bool:
+        """Whether an external constant (%name) is defined, with or without a value."""
+        return (
+            name in ("resource", "rootResource", "context")
+            or name in self._constants
+            or self._default_constant(name) is not None
+        )
+
+    def _default_constant(self, name: str) -> str | None:
+        """The value FHIR itself gives a name, or None when FHIR defines no such name."""
+        for prefix, base in self._CANONICAL_PREFIXES.items():
+            if name.startswith(prefix) and len(name) > len(prefix):
+                return base + name.removeprefix(prefix)
+        return self._DEFAULT_CONSTANTS.get(name)
+
     def get_constant(self, name: str) -> Any:
-        """Get an external constant (%name)."""
+        """Get an external constant (%name), None when it has no value or `has_constant` is false."""
         if name == "resource":
             return self.resource
         if name == "rootResource":
@@ -145,7 +165,7 @@ class EvaluationContext:
         # Check user-defined constants first, then default FHIRPath constants
         if name in self._constants:
             return self._constants[name]
-        return self._DEFAULT_CONSTANTS.get(name)
+        return self._default_constant(name)
 
     def register_function(self, name: str, fn: Callable[..., Any]) -> None:
         """Register a custom function override."""

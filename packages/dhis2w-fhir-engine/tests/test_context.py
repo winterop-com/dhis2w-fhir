@@ -129,6 +129,15 @@ class TestConstants:
         ctx = EvaluationContext()
         assert ctx.get_constant("unknown") is None
 
+    def test_has_constant_tells_an_unset_name_from_an_undefined_one(self) -> None:
+        """Both read as None, and only the one that was set is defined."""
+        ctx = EvaluationContext()
+        ctx.set_constant("unset", None)
+        assert ctx.has_constant("unset")
+        assert ctx.has_constant("resource")
+        assert ctx.has_constant("vs-observation-status")
+        assert not ctx.has_constant("unknown")
+
     def test_get_resource_constant(self) -> None:
         """Test %resource returns the current resource."""
         resource = {"resourceType": "Patient"}
