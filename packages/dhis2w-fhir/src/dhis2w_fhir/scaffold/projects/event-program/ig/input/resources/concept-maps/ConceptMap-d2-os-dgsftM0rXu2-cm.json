@@ -7,7 +7,7 @@
     "value": "dgsftM0rXu2"
   },
   "name": "D2OS_dgsftM0rXu2_CM",
-  "title": "MNCH ARVs",
+  "title": "MNCH ARVs (concept map)",
   "description": "DHIS2 option set MNCH ARVs (dgsftM0rXu2). Every concept of D2OS_dgsftM0rXu2_CS mapped to its DHIS2 option UID and, where the option carries one, its DHIS2 option code.",
   "status": "draft",
   "experimental": true,

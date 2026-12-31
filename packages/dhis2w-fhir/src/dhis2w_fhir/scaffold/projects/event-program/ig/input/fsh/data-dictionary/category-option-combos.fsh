@@ -35,7 +35,7 @@ Description: "DHIS2 category option combinations the generated questionnaires di
 
 ValueSet: D2COC_VS
 Id: d2-coc-vs
-Title: "DHIS2 category option combinations"
+Title: "DHIS2 category option combinations (value set)"
 Description: "DHIS2 category option combinations the generated questionnaires disaggregate by. Concept codes are DHIS2 category option combination UIDs."
 * ^status = #draft
 * ^experimental = true

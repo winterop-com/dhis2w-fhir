@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "ua3kNk4uraZ",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Modia MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-organization"
     ]

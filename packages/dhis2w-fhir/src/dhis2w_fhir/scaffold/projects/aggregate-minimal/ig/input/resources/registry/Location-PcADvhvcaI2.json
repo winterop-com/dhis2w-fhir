@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "PcADvhvcaI2",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Kychom CHC (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-location"
     ]

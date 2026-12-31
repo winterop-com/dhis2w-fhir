@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "tlMeFk8C4CG",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Badala MCHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-location"
     ]

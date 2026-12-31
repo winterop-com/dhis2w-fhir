@@ -488,6 +488,8 @@ describe('the attribute option combo a form reports for', () => {
     it('names the choice by the vocabulary title, and by the artifact when there is none', () => {
         expect(attributeOptionComboLabel(attributeValueSet.title)).toBe('Reporting for Project')
         expect(attributeOptionComboLabel(attributeCodeSystem.title)).toBe('Reporting for Project')
+        expect(attributeOptionComboLabel('Project (category combo)')).toBe('Reporting for Project')
+        expect(attributeOptionComboLabel('Project (category combo value set)')).toBe('Reporting for Project')
         expect(attributeOptionComboLabel(null)).toBe('Attribute option combo')
         expect(attributeOptionComboLabel('   ')).toBe('Attribute option combo')
         expect(attributeOptionComboLabel('Weight < 5kg')).toBe('Reporting for Weight < 5kg')

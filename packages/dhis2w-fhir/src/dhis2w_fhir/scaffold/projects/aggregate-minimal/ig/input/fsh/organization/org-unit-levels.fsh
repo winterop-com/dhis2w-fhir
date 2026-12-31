@@ -15,7 +15,7 @@ Description: "Hierarchy levels of the DHIS2 organisation unit tree."
 
 ValueSet: D2OU_Level_VS
 Id: d2-ou-level-vs
-Title: "DHIS2 organisation unit levels"
+Title: "DHIS2 organisation unit levels (value set)"
 Description: "Hierarchy levels of the DHIS2 organisation unit tree."
 * ^status = #draft
 * ^experimental = true

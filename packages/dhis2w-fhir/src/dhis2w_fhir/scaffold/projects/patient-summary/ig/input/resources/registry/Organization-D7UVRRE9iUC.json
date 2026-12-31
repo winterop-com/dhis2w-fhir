@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "D7UVRRE9iUC",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Gbentu CHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-organization"
     ]

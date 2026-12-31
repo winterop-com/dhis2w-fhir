@@ -112,7 +112,7 @@ Description: "DHIS2 tracked entity attributes captured by the generated tracker 
 
 ValueSet: D2TEA_VS
 Id: d2-tea-vs
-Title: "DHIS2 tracked entity attributes"
+Title: "DHIS2 tracked entity attributes (value set)"
 Description: "DHIS2 tracked entity attributes captured by the generated tracker registration forms. Concept codes are DHIS2 tracked entity attribute UIDs."
 * ^status = #draft
 * ^experimental = true

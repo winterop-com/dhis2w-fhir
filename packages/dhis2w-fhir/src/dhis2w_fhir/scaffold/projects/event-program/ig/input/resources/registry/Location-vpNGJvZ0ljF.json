@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "vpNGJvZ0ljF",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Massam MCHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-location"
     ]

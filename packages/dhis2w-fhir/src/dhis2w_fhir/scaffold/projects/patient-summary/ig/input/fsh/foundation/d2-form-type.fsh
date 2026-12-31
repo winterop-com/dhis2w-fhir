@@ -31,7 +31,7 @@ Description: "The DHIS2 form kinds a Questionnaire is generated from."
 
 ValueSet: D2FormType_VS
 Id: d2-form-type-vs
-Title: "DHIS2 form types"
+Title: "DHIS2 form types (value set)"
 Description: "The DHIS2 form kinds a Questionnaire is generated from."
 * ^status = #draft
 * ^experimental = true

@@ -7,7 +7,7 @@
     "value": "idcDPkDtepR"
   },
   "name": "D2AOC_idcDPkDtepR_CM",
-  "title": "Project",
+  "title": "Project (category combo concept map)",
   "description": "DHIS2 category combo Project (idcDPkDtepR). Every concept of D2AOC_idcDPkDtepR_CS mapped to its DHIS2 category option combo UID and, where the combo carries one, its DHIS2 category option combo code.",
   "status": "draft",
   "experimental": true,

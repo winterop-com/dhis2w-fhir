@@ -45,7 +45,7 @@ _EXPECTED_CODE_STEM_CODE_SYSTEM = {
         {"system": "http://dhis2.org/fhir/id/category-code", "value": "sex"},
     ],
     "name": "D2CAT_Sex_CS",
-    "title": "Sex",
+    "title": "Sex (category)",
     "description": "DHIS2 category Sex (O5P6e8yu1T6). Concept codes are DHIS2 category option UIDs.",
     "status": "draft",
     "experimental": True,
@@ -76,7 +76,7 @@ _EXPECTED_CODE_STEM_VALUE_SET = {
         {"system": "http://dhis2.org/fhir/id/category-code", "value": "sex"},
     ],
     "name": "D2CAT_Sex_VS",
-    "title": "Sex",
+    "title": "Sex (category value set)",
     "description": "DHIS2 category Sex (O5P6e8yu1T6). Concept codes are DHIS2 category option UIDs.",
     "status": "draft",
     "experimental": True,
@@ -120,7 +120,7 @@ def test_id_source_is_default() -> None:
     code_system = documents["categories/CodeSystem-d2-cat-O5P6e8yu1T6-cs.json"]
     assert code_system["id"] == "d2-cat-O5P6e8yu1T6-cs"
     assert code_system["name"] == "D2CAT_O5P6e8yu1T6_CS"
-    assert code_system["title"] == "Sex"
+    assert code_system["title"] == "Sex (category)"
     assert documents["categories/ValueSet-d2-cat-O5P6e8yu1T6-vs.json"]["name"] == "D2CAT_O5P6e8yu1T6_VS"
 
 
@@ -315,7 +315,7 @@ _EXPECTED_DEFAULT_CODE_SYSTEM = {
         {"system": "http://dhis2.org/fhir/id/category-code", "value": "GLevLNI9wkl"},
     ],
     "name": "D2CAT_GLevLNI9wkl_CS",
-    "title": "default",
+    "title": "default (category)",
     "description": "DHIS2 category default (GLevLNI9wkl). Concept codes are DHIS2 category option UIDs.",
     "status": "draft",
     "experimental": True,
@@ -401,7 +401,7 @@ def test_every_emitted_element_carries_the_markup_characters_dhis2_holds() -> No
     documents = _documents(_build([hostile], GenerateConfig()))
 
     for document in documents.values():
-        assert document["title"] == "Age (<5 >5) & up"
+        assert document["title"].startswith("Age (<5 >5) & up (category")
         assert "Age (<5 >5) & up" in document["description"]
         assert "&lt;" not in document["description"]
     code_system = documents["categories/CodeSystem-d2-cat-Xa1b2c3d4e5-cs.json"]

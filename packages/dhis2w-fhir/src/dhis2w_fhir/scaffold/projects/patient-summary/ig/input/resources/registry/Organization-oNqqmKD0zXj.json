@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "oNqqmKD0zXj",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Tambaliabalia MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-organization"
     ]

@@ -1,5 +1,9 @@
 == Suppressed Messages ==
 
+# SUSHI takes the name a guide lists an Organization or a Location under from this extension alone, and the
+# extension that replaces it is not allowed there.
+%The extension http://hl7.org/fhir/StructureDefinition/instance-name has been replaced by%
+
 # OIDs serve OID-based terminology exchange (CDA); a DHIS2-derived IG identifies everything by URI and UID.
 %should have an OID assigned to cater for possible use with OID based terminology systems%
 %could usefully have an OID assigned%

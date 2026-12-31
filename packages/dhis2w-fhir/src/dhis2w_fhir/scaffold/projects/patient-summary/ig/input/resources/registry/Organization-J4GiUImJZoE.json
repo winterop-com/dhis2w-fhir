@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "J4GiUImJZoE",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Nieni (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-organization"
     ]

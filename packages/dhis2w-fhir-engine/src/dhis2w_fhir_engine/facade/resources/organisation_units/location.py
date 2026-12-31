@@ -10,6 +10,7 @@ from dhis2w_fhir_engine.facade.foundation.attribute_values import (
     attribute_value_identifiers,
 )
 from dhis2w_fhir_engine.facade.i18n import name_translations, translated_element
+from dhis2w_fhir_engine.facade.list_names import listed_as
 from dhis2w_fhir_engine.facade.names import StemResolution, code_or_uid, flatten_whitespace
 from dhis2w_fhir_engine.facade.resources.organisation_units.naming import organisation_unit_level_coding
 from dhis2w_fhir_engine.r4.resources import (
@@ -19,7 +20,6 @@ from dhis2w_fhir_engine.r4.resources import (
     Identifier,
     Location,
     LocationPosition,
-    Meta,
     Reference,
 )
 
@@ -52,11 +52,13 @@ def build_location(
     extension_url: str,
     stems: StemResolution,
     level_names: OrganisationUnitLevelNames,
+    distinctions: tuple[str, ...] = (),
 ) -> Location:
     """Build the Location of one organisation unit - always emitted; position/boundary attach with geometry.
 
     The identity stem carries the resource id and every reference (`managingOrganization`,
-    `partOf`), while the identifier slices keep the DHIS2 id and code as data.
+    `partOf`), while the identifier slices keep the DHIS2 id and code as data. `distinctions` is what
+    the guide's list adds for a unit whose name another unit also has.
     """
     uid = organisation_unit.uid
     position: LocationPosition | None = None
@@ -65,7 +67,9 @@ def build_location(
     parent_uid = organisation_unit.parent_uid if organisation_unit.parent_uid in selected_uids else None
     return Location(
         id=stems.stem_for(uid),
-        meta=Meta(profile=[urls.location_profile]),
+        meta=listed_as(
+            flatten_whitespace(organisation_unit.name), "Location", *distinctions, profile=[urls.location_profile]
+        ),
         identifier=[
             Identifier(system=urls.identifier_system, value=uid),
             Identifier(system=urls.code_identifier_system, value=code_or_uid(organisation_unit.code, uid)),

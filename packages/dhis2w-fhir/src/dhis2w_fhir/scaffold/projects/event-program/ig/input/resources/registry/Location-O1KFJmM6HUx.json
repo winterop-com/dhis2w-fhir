@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "O1KFJmM6HUx",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Mano Gbonjeima CHC (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-location"
     ]

@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "NDqR2cWlVy3",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Sahn Bumpe MCHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-location"
     ]

@@ -65,7 +65,7 @@ Description: "What a DHIS2 program rule does when its condition holds."
 
 ValueSet: D2ProgramRuleAction_VS
 Id: d2-program-rule-action-vs
-Title: "DHIS2 program rule actions"
+Title: "DHIS2 program rule actions (value set)"
 Description: "What a DHIS2 program rule does when its condition holds."
 * ^status = #draft
 * ^experimental = true

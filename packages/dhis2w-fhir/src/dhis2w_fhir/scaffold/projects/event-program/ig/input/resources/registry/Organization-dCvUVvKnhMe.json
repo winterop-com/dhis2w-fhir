@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "dCvUVvKnhMe",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Malema 1 MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-organization"
     ]

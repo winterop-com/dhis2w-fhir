@@ -71,7 +71,7 @@ Description: "The period types DHIS2 registers, each with the ISO period format 
 
 ValueSet: D2PeriodType_VS
 Id: d2-period-type-vs
-Title: "DHIS2 period types"
+Title: "DHIS2 period types (value set)"
 Description: "The period types DHIS2 registers, each with the ISO period format it is written in."
 * ^status = #draft
 * ^experimental = true

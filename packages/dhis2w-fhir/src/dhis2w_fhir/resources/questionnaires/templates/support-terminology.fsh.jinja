@@ -127,7 +127,7 @@ Description: {{ terminology.description_literal }}
 
 ValueSet: {{ terminology.value_set }}
 Id: {{ terminology.value_set_id }}
-Title: {{ terminology.title_literal }}
+Title: {{ terminology.value_set_title_literal }}
 Description: {{ terminology.description_literal }}
 * ^status = #{{ terminology.ig_status }}
 * ^experimental = {{ "true" if terminology.experimental else "false" }}

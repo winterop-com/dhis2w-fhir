@@ -507,6 +507,7 @@ class _SupportTerminologyView(BaseModel):
     value_set: str
     value_set_id: str
     title_literal: str
+    value_set_title_literal: str
     description_literal: str
     property_base: str
     property_description_literal: str
@@ -1349,6 +1350,7 @@ def _support_terminology_artifact(
         value_set=value_set,
         value_set_id=value_set_id,
         title_literal=quote(terminology.title),
+        value_set_title_literal=quote(terminology.value_set_title),
         description_literal=quote(terminology.description),
         property_base=property_base,
         property_description_literal=quote(terminology.code_property_description),

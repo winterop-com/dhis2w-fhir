@@ -18,6 +18,7 @@ from dhis2w_fhir_engine.facade.i18n import (
     name_translations,
     property_translations,
 )
+from dhis2w_fhir_engine.facade.list_names import told_apart
 from dhis2w_fhir_engine.facade.names import (
     FHIR_ID_MAX_LENGTH,
     NamingSource,
@@ -254,6 +255,11 @@ class SupportTerminologyProfile(BaseModel):
     code_property_description: str
     value_type_property_description: str = ""
     form_name_property_description: str = ""
+
+    @property
+    def value_set_title(self) -> str:
+        """The ValueSet's own title, so the pair is two entries in the guide's list and not one name twice."""
+        return told_apart(self.title, "value set")
 
 
 #: The support pair over every data element the generated questionnaires ask a question from.
