@@ -177,6 +177,20 @@ def compare_single_result(actual: Any, expected: Any) -> bool:
     return default_matches
 
 
+#: What the engine answers although the suite has it signal an error, each with why.
+ACCEPTED_WHERE_THE_SUITE_EXPECTS_AN_ERROR = {
+    "@1973-12-25 + 1 'mo'": "a UCUM month is read as the calendar month",
+    "@1973-12-25 + 1 'a'": "a UCUM year is read as the calendar year",
+    "@1975-12-25 + 1 'a'": "a UCUM year is read as the calendar year",
+    "@1974-12-25 - 1 'cm'": "a quantity that is no duration answers empty",
+    "Observation.value.value < 'test'": "values of two types that do not compare answer empty",
+    "(true | 'foo').allTrue()": "a value that is no Boolean is not true",
+    "Patient.name.as(HumanName).use": "as() filters a collection, which R4's own invariants rely on",
+    "Patient.gender.as(string1)": "an unknown type name matches nothing",
+    "Patient.gender.ofType(string1)": "an unknown type name matches nothing",
+}
+
+
 @pytest.mark.parametrize(
     "test_case",
     ALL_FHIRPATH_TESTS,
@@ -191,9 +205,8 @@ def test_fhirpath_compliance(test_case: ComplianceTestCase) -> None:
         if test_case.expects_semantic_error:
             # Semantic errors require FHIR schema validation which is not yet implemented
             pytest.skip("Semantic validation not yet implemented")
-        elif test_case.expects_execution_error:
-            # Execution errors (like calling methods on literals) not yet implemented
-            pytest.skip("Execution error detection not yet implemented")
+        elif test_case.expression in ACCEPTED_WHERE_THE_SUITE_EXPECTS_AN_ERROR:
+            evaluate_fhirpath_expression(test_case.expression, resource)
         else:
             # Runtime errors - expression should parse but fail at runtime
             with pytest.raises(FHIRPathError):

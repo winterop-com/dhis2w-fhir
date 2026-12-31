@@ -68,22 +68,37 @@ def _underlying_value(value: Any) -> Any:
     return value
 
 
+#: The functions defined over one item. Given more, the specification has them signal an error.
+_SINGLE_ITEM_FUNCTIONS = frozenset(
+    """
+    abs ceiling convertsToBoolean convertsToDate convertsToDateTime convertsToDecimal convertsToInteger
+    convertsToQuantity convertsToString convertsToTime contains day decode encode endsWith escape exp floor
+    highBoundary hour indexOf length ln log lowBoundary lower matches matchesFull millisecond minute month
+    power precision replace replaceMatches round second split sqrt startsWith substring toBoolean toChars
+    toDate toDateTime toDecimal toInteger toQuantity toString toTime trim truncate unescape upper year
+    """.split()  # noqa: SIM905
+)
+
+
+def require_single(collection: list[Any], reader: str) -> None:
+    """Refuse several items where one is read, rather than answer from the first and drop the others."""
+    if len(collection) > 1:
+        raise FHIRPathError(f"{reader} takes a single item and was given {len(collection)}")
+
+
 def singleton_boolean(collection: list[Any] | None) -> bool | None:
     """Read a collection as a boolean under the FHIRPath singleton evaluation of collections rule.
 
     A single Boolean item evaluates to its own value, so `active` reads as false when the resource says
     `"active": false` - a FHIR primitive carrying its `_element` extensions counts as the boolean it wraps,
     not as "an item is present". A single item of any other type evaluates to true, and an empty collection
-    evaluates to empty, which the callers spell as `None`.
+    evaluates to empty, which the callers spell as `None`. Several items are an error.
     """
     if not collection:
         return None
-    if len(collection) == 1:
-        value = _underlying_value(collection[0])
-        if isinstance(value, bool):
-            return value
-        return True
-    return True
+    require_single(collection, "A condition")
+    value = _underlying_value(collection[0])
+    return value if isinstance(value, bool) else True
 
 
 class _PrimitiveWithExtension:
@@ -245,28 +260,29 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         if not result:
             return []
 
+        sign = _node_text(ctx.getChild(0))
+        require_single(result, sign)
         value = _underlying_value(result[0])
-        # Exclude bool since it's a subclass of int in Python but shouldn't be negated
-        if (
-            _node_text(ctx.getChild(0)) == "-"
-            and isinstance(value, (int, float, Decimal))
-            and not isinstance(value, bool)
-        ):
-            return [-value]
-        return result
+        if isinstance(value, Quantity):
+            return [Quantity(value=-value.value, unit=value.unit)] if sign == "-" else result
+        if not _is_number(value):
+            raise FHIRPathError(f"{sign} takes a number or a quantity")
+        return [-value] if sign == "-" else result
 
     def visitMultiplicativeExpression(self, ctx: fhirpathParser.MultiplicativeExpressionContext) -> list[Any]:
         """Visit multiplicative expression (*, /, div, mod)."""
         left = self._visit_child(ctx.expression(0))
         right = self._visit_child(ctx.expression(1))
 
+        op = _node_text(ctx.getChild(1))
+        for operand in (left, right):
+            require_single(operand or [], op)
         if not left or not right:
             return []
 
         # A value navigated out of a resource is a wrapped primitive; arithmetic acts on what it holds.
         left_val = _underlying_value(left[0])
         right_val = _underlying_value(right[0])
-        op = _node_text(ctx.getChild(1))
 
         # Handle Quantity arithmetic
         left_is_qty = isinstance(left_val, Quantity)
@@ -379,6 +395,8 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         right = self._visit_child(ctx.expression(1))
 
         op = _node_text(ctx.getChild(1))
+        for operand in (left, right):
+            require_single(operand or [], op)
 
         # String concatenation with &
         if op == "&":
@@ -411,7 +429,7 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         if isinstance(left_val, str) and isinstance(right_val, str):
             if op == "+":
                 return [left_val + right_val]
-            return []
+            raise FHIRPathError(f"{op} is not defined for two strings")
 
         if not _is_number(left_val) or not _is_number(right_val):
             return []
@@ -594,10 +612,12 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         left = self._visit_child(ctx.expression(0))
         right = self._visit_child(ctx.expression(1))
 
+        op = _node_text(ctx.getChild(1))
+        for operand in (left, right):
+            require_single(operand or [], op)
         if not left or not right:
             return []
 
-        op = _node_text(ctx.getChild(1))
         comparison: list[Any] = FunctionRegistry.call(op, self.ctx, left, right)
         return comparison
 
@@ -1012,6 +1032,9 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
             typed_result: list[Any] = FunctionRegistry.call(func_name, self.ctx, input_collection, type_name)
             return typed_result
 
+        if func_name in _SINGLE_ITEM_FUNCTIONS:
+            require_single(input_collection, f"{func_name}()")
+
         # Check if function needs full collection arguments
         needs_collection = func_name in self._COLLECTION_ARG_FUNCTIONS
 
@@ -1030,6 +1053,7 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                 evaluated_args.append(result)
             else:
                 # For most functions, we pass single values not lists
+                require_single(result, f"An argument of {func_name}()")
                 if result:
                     evaluated_args.append(result[0])
                 else:
@@ -1350,9 +1374,7 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
             finally:
                 self.ctx.pop_this()
 
-        # Multiple items in collection - this is an error per spec
-        # For now, return empty
-        return []
+        raise FHIRPathError(f"iif() takes a single item and was given {len(collection)}")
 
     def _evaluate_aggregate(self, collection: list[Any], args: list[ParserRuleContext]) -> list[Any]:
         """Evaluate aggregate(aggregator [, init]).

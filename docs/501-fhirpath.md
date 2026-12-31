@@ -165,6 +165,24 @@ an element the record never states is empty, not false, so `active and true` on
 a record with no `active` answers `[]`. When you want presence rather than
 value, ask for it: `where(active.exists())` keeps the record that says `false`.
 
+### One item, or an error
+
+An operator, a condition, and a function such as `upper()` read one item. Given
+several, they raise a `FHIRPathError` rather than answer from the first and drop the
+rest:
+
+```
+Patient.name.given.upper()
+```
+
+```
+upper() takes a single item and was given 2
+```
+
+Say which one you mean, `Patient.name.given.first().upper()`, or do it to each,
+`Patient.name.given.select($this.upper())`. No items at all is no error: the answer
+is empty.
+
 ## The function vocabulary
 
 Functions are called with a dot, like a step. They reshape the collection rather

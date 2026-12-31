@@ -4188,6 +4188,9 @@ the evaluator.
 The package runs the official HL7 CQL and FHIRPath R4 compliance suites as part of
 its own test run.
 
+FHIRPath reads one item where the specification says one: an operator, a condition or a function
+such as `upper()` given several raises a `FHIRPathError` instead of answering from the first.
+
 FHIRPath's aggregates are all four named functions beside the general `aggregate()`
 fold: `sum()`, `min()`, `max()` and `avg()`, over numbers, quantities, strings and
 dates as each accepts. An empty collection aggregates to the empty collection
