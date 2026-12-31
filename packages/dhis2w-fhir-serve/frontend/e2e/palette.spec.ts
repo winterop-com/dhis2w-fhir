@@ -209,6 +209,8 @@ test('a typed receipt id prefix jumps to that receipt', async ({ page }) => {
 
     await openPalette(page)
     await page.getByRole('combobox', { name: 'Command palette' }).fill(receiptId.slice(0, 6))
+    // The receipts are read when the palette opens, so the row is there once that read has landed.
+    await expect(page.getByRole('option', { name: new RegExp(receiptId) })).toBeVisible()
     await page.keyboard.press('Enter')
 
     await expect(page).toHaveURL(new RegExp(`#/responses/${receiptId}$`))
@@ -531,4 +533,28 @@ test('a theme change repaints the organisation-unit map with nothing reloaded', 
     await page.evaluate(() => {
         localStorage.removeItem('d2w-fhir.theme')
     })
+})
+
+test('a receipt that is read after its id was typed is highlighted, and Enter goes there', async ({ page }) => {
+    const receiptId = await postReceipt()
+    const waiting: (() => void)[] = []
+    const typed = new Promise<void>((resolve) => {
+        waiting.push(resolve)
+    })
+    await page.goto('/')
+    await page.route(/\/spool(\?|$)/, async (route) => {
+        await typed
+        await route.continue()
+    })
+
+    await openPalette(page)
+    await page.getByRole('combobox', { name: 'Command palette' }).fill(receiptId.slice(0, 6))
+    await expect(page.getByRole('option')).toHaveCount(0)
+    waiting.forEach((resolve) => {
+        resolve()
+    })
+
+    await expect(page.getByRole('option', { name: new RegExp(receiptId) })).toHaveAttribute('aria-selected', 'true')
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(new RegExp(`#/responses/${receiptId}$`))
 })

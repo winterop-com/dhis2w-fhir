@@ -556,3 +556,23 @@ export function paletteFilter(actions: PaletteAction[]): (value: string, search:
         return action === undefined ? 0 : paletteScore(action, search)
     }
 }
+
+/**
+ * The row that best answers what has been typed, or null when none does.
+ *
+ * cmdk highlights a row when the query changes and at no other time, so a row that arrives after the
+ * typing - a receipt still being read when its id was typed - would leave Return with nothing to act
+ * on. This is the row the list puts first: the highest score, and the earliest among equals.
+ */
+export function paletteTopAction(actions: PaletteAction[], query: string): PaletteAction | null {
+    let top: PaletteAction | null = null
+    let best = 0
+    for (const action of actions) {
+        const score = paletteScore(action, query)
+        if (score > best) {
+            top = action
+            best = score
+        }
+    }
+    return top
+}

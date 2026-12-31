@@ -19,6 +19,7 @@ import {
     paletteScore,
     paletteSearchValue,
     paletteShelves,
+    paletteTopAction,
     RECEIPT_KIND,
     RECEIPTS_AT_REST,
     RECEIPTS_PER_PREFIX,
@@ -557,3 +558,16 @@ describe('the kind a row wears', () => {
     })
 })
 
+describe('the row Return takes when none is highlighted', () => {
+    it('is the receipt whose id is being typed, once it has been read', () => {
+        expect(paletteTopAction(paletteActions(input({ query: 'a1b2' })), 'a1b2')?.kind).not.toBe(RECEIPT_KIND)
+        const read = paletteActions(input({ receipts: [receipt('ffff'), receipt('a1b2c3')], query: 'a1b2' }))
+        expect(paletteTopAction(read, 'a1b2')?.id).toBe('receipt:a1b2c3')
+    })
+
+    it('is the first row while nothing has been typed, and no row where nothing matches', () => {
+        const actions = paletteActions(input({ receipts: [receipt('aa11')] }))
+        expect(paletteTopAction(actions, '')).toBe(actions[0])
+        expect(paletteTopAction(actions, 'zzzzzz')).toBeNull()
+    })
+})

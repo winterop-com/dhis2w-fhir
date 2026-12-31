@@ -38,6 +38,7 @@ import {
     paletteFilter,
     paletteSearchValue,
     paletteShelves,
+    paletteTopAction,
     RECEIPT_KIND,
     SEARCH_KIND,
     SESSION_KIND,
@@ -207,9 +208,11 @@ export function CommandPalette({
     const filter = useMemo(() => paletteFilter(actions), [actions])
     // Matched case-insensitively because cmdk normalises the value it reports back, and the footer
     // saying nothing at all would be worse than it saying the wrong verb.
+    // With no row highlighted it is the best answer to the query, which is what gives Return a row
+    // when the forms or the receipts arrive after the typing.
     const highlightedAction = useMemo(
-        () => actions.find((action) => matchesValue(action, highlighted)) ?? null,
-        [actions, highlighted],
+        () => actions.find((action) => matchesValue(action, highlighted)) ?? paletteTopAction(actions, query),
+        [actions, highlighted, query],
     )
 
     const run = useCallback(
@@ -269,7 +272,11 @@ export function CommandPalette({
                 {/* The dialog is the shell; `Command` is the list machinery, and every primitive
                     below reads its state off this element's context. Without it the box and the
                     rows mount with nothing to subscribe to. */}
-                <Command value={highlighted} onValueChange={setHighlighted} filter={filter}>
+                <Command
+                    value={highlightedAction === null ? '' : paletteSearchValue(highlightedAction)}
+                    onValueChange={setHighlighted}
+                    filter={filter}
+                >
                     <CommandInput
                         value={query}
                         onValueChange={setQuery}
