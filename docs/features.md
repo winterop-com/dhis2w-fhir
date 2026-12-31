@@ -4191,6 +4191,10 @@ dates as each accepts. An empty collection aggregates to the empty collection
 rather than to zero, and a collection mixing kinds is refused with a message naming
 both. See [FHIRPath](501-fhirpath.md#totalling-a-collection).
 
+Arithmetic over two Integers answers an Integer. `%name` reads a constant set on the
+evaluation context, or one FHIR defines - ``%`vs-[name]` `` and ``%`ext-[name]` ``
+included - and a name nobody defined raises a `FHIRPathError` naming it.
+
 It ships the console script `d2w-fhir-engine` with `fhirpath`, `cql`, and `elm`
 sub-apps over the same engine. Every command taking `--data` reads it by one rule:
 a Bundle becomes the data source retrieves read, any other resource becomes the

@@ -6,8 +6,9 @@
 # are funnelled through the small typed helpers below rather than being silenced.
 # pyright: reportIncompatibleMethodOverride=false
 
+import operator
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 
 from antlr4 import ParserRuleContext  # type: ignore[import-untyped]
 from antlr4.tree.Tree import ParseTree  # type: ignore[import-untyped]
@@ -15,6 +16,7 @@ from antlr4.tree.Tree import ParseTree  # type: ignore[import-untyped]
 from ...generated.fhirpath.fhirpathParser import fhirpathParser
 from ...generated.fhirpath.fhirpathVisitor import fhirpathVisitor
 from ..context import EvaluationContext
+from ..exceptions import FHIRPathError
 from ..functions import FunctionRegistry
 from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
@@ -162,6 +164,11 @@ def unwrap_primitives(value: Any) -> Any:
     return value
 
 
+def _is_number(value: Any) -> TypeGuard[int | float | Decimal]:
+    """Whether arithmetic applies to a value; a Python bool is an int, and a FHIRPath Boolean is no number."""
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
 class FHIRPathEvaluatorVisitor(fhirpathVisitor):
     """Visitor that evaluates FHIRPath expressions.
 
@@ -259,32 +266,37 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         if left_is_qty or right_is_qty:
             return self._quantity_arithmetic(left_val, right_val, op, left_is_qty, right_is_qty)
 
-        if not isinstance(left_val, (int, float, Decimal)) or not isinstance(right_val, (int, float, Decimal)):
+        if not _is_number(left_val) or not _is_number(right_val):
             return []
 
-        # Convert to Decimal for consistent arithmetic
-        left_dec = Decimal(str(left_val))
-        right_dec = Decimal(str(right_val))
+        return self._number_arithmetic(left_val, right_val, op)
 
+    def _number_arithmetic(self, left: int | float | Decimal, right: int | float | Decimal, op: str) -> list[Any]:
+        """Apply a math operator to two numbers.
+
+        Two Integers give an Integer, and a Decimal on either side gives a Decimal. The operators that
+        name their own result are `/`, always a Decimal, and `div`, always an Integer.
+        """
+        left_decimal = Decimal(str(left))
+        right_decimal = Decimal(str(right))
+        if op in ("/", "div", "mod") and right_decimal == 0:
+            return []
         try:
-            if op == "*":
-                return [left_dec * right_dec]
-            elif op == "/":
-                if right_dec == 0:
-                    return []
-                return [left_dec / right_dec]
-            elif op == "div":
-                if right_dec == 0:
-                    return []
-                return [int(left_dec // right_dec)]
-            elif op == "mod":
-                if right_dec == 0:
-                    return []
-                return [left_dec % right_dec]
-        except (ZeroDivisionError, ArithmeticError):
+            if op == "/":
+                return [left_decimal / right_decimal]
+            if op == "div":
+                return [int(left_decimal // right_decimal)]
+            if op == "mod":
+                remainder = left_decimal % right_decimal
+                return [int(remainder) if isinstance(left, int) and isinstance(right, int) else remainder]
+        except ArithmeticError:
             return []
-
-        return []
+        operate = {"*": operator.mul, "+": operator.add, "-": operator.sub}.get(op)
+        if operate is None:
+            return []
+        if isinstance(left, int) and isinstance(right, int):
+            return [operate(left, right)]
+        return [operate(left_decimal, right_decimal)]
 
     def _quantity_arithmetic(
         self, left_val: Any, right_val: Any, op: str, left_is_qty: bool, right_is_qty: bool
@@ -392,19 +404,10 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                 return [left_val + right_val]
             return []
 
-        if not isinstance(left_val, (int, float, Decimal)) or not isinstance(right_val, (int, float, Decimal)):
+        if not _is_number(left_val) or not _is_number(right_val):
             return []
 
-        # Convert to Decimal for consistent arithmetic
-        left_dec = Decimal(str(left_val))
-        right_dec = Decimal(str(right_val))
-
-        if op == "+":
-            return [left_dec + right_dec]
-        elif op == "-":
-            return [left_dec - right_dec]
-
-        return []
+        return self._number_arithmetic(left_val, right_val, op)
 
     def _date_add(
         self, date_val: FHIRDate | FHIRDateTime, quantity: Quantity, op: str
@@ -812,6 +815,8 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         """Visit external constant (%name)."""
         name = _get_identifier_text(ctx.identifier()) if ctx.identifier() else _node_text(ctx.STRING())[1:-1]
 
+        if not self.ctx.has_constant(name):
+            raise FHIRPathError(f"Undefined environment variable: %{name}")
         value = self.ctx.get_constant(name)
         if value is None:
             return []
@@ -833,10 +838,7 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
 
     def visitThisInvocation(self, ctx: fhirpathParser.ThisInvocationContext) -> list[Any]:
         """Visit $this invocation."""
-        value = self.ctx.this
-        if value is None:
-            return []
-        return [value] if not isinstance(value, list) else value
+        return self._this_items()
 
     def visitIndexInvocation(self, ctx: fhirpathParser.IndexInvocationContext) -> list[Any]:
         """Visit $index invocation."""
@@ -869,6 +871,11 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
             return []
         return self.visit(tree)
 
+    def _this_items(self) -> list[Any]:
+        """The items `$this` reads as: the ones this visitor evaluates against, or the enclosing scope's."""
+        items = self.input_collection or [self.ctx.this]
+        return [item for item in items if item is not None]
+
     def _evaluate_invocation(self, input_collection: list[Any], invocation_ctx: ParserRuleContext | None) -> list[Any]:
         """Evaluate an invocation on a collection."""
         if isinstance(invocation_ctx, fhirpathParser.MemberInvocationContext):
@@ -879,8 +886,7 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                 return []
             return self._evaluate_function(input_collection, function_ctx)
         elif isinstance(invocation_ctx, fhirpathParser.ThisInvocationContext):
-            value = self.ctx.this
-            return [value] if value is not None else []
+            return self._this_items()
         elif isinstance(invocation_ctx, fhirpathParser.IndexInvocationContext):
             index = self.ctx.index
             return [index] if index is not None else []
