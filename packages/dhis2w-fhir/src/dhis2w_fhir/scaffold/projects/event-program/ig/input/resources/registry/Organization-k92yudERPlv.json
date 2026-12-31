@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "k92yudERPlv",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Bayama MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-organization"
     ]

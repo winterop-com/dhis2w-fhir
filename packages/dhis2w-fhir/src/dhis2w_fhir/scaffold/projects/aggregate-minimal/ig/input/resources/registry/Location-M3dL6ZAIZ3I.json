@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "M3dL6ZAIZ3I",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Gbonkomaria CHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-location"
     ]

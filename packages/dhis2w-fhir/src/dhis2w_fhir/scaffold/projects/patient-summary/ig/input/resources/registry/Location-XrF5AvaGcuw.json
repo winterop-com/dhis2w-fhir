@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "XrF5AvaGcuw",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Wara Wara Bafodia (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-location"
     ]

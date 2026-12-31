@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "wxMmC45UyNw",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Yarawadu MCHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-location"
     ]

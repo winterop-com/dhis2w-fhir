@@ -13,7 +13,7 @@
     }
   ],
   "name": "D2OS_udkr3ihaeD3_VS",
-  "title": "MNCH DPT doses (1-3)",
+  "title": "MNCH DPT doses (1-3) (value set)",
   "description": "DHIS2 option set MNCH DPT doses (1-3) (udkr3ihaeD3). Concept codes are DHIS2 option UIDs.",
   "status": "draft",
   "experimental": true,

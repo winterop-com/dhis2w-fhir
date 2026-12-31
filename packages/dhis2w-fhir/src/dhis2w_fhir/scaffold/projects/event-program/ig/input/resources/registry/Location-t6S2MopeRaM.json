@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "t6S2MopeRaM",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Nyandehun (Mano Sakrim) MCHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-location"
     ]

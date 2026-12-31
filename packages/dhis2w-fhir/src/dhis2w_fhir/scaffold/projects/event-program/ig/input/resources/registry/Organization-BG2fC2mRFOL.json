@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "BG2fC2mRFOL",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Saahun (kpaka) MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-organization"
     ]

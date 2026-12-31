@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "R0CmUlFULXg",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Mayakie MCHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-location"
     ]

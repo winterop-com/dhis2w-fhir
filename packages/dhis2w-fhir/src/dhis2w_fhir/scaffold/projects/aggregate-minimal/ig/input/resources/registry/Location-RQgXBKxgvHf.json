@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "RQgXBKxgvHf",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Mapotolon CHC (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-location"
     ]

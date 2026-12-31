@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "sgcHQEaB40Y",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Yalieboya CHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-organization"
     ]

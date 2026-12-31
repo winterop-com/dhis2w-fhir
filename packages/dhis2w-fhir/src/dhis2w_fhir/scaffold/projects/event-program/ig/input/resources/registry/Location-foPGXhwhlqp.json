@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "foPGXhwhlqp",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "MCH Static Pujehun (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-location"
     ]

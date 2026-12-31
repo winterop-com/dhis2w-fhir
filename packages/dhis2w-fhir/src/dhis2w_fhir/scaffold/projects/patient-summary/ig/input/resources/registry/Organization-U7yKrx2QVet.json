@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "U7yKrx2QVet",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Bandaperie CHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-organization"
     ]

@@ -309,7 +309,7 @@ async def test_live_store_serves_the_terminology_and_the_registry(
     assert code_systems["d2-os-Xa1b2c3d4e5-cs"]["url"] == f"{_CANONICAL}/CodeSystem/d2-os-Xa1b2c3d4e5-cs"
     assert code_systems["d2-os-Xa1b2c3d4e5-cs"]["title"] == "Birth type"
     assert value_sets["d2-os-Xa1b2c3d4e5-vs"]["url"] == f"{_CANONICAL}/ValueSet/d2-os-Xa1b2c3d4e5-vs"
-    assert code_systems["d2-cat-O5P6e8yu1T6-cs"]["title"] == "Sex"
+    assert code_systems["d2-cat-O5P6e8yu1T6-cs"]["title"] == "Sex (category)"
     assert "d2-cat-O5P6e8yu1T6-vs" in value_sets
     assert {concept["code"] for concept in code_systems["d2-de-cs"]["concept"]} == {
         "De1aaaaaaaa",

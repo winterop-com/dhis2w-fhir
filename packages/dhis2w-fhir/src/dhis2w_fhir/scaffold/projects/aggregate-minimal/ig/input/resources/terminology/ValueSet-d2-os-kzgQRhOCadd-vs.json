@@ -13,7 +13,7 @@
     }
   ],
   "name": "D2OS_kzgQRhOCadd_VS",
-  "title": "MNCH Polio doses (0-3)",
+  "title": "MNCH Polio doses (0-3) (value set)",
   "description": "DHIS2 option set MNCH Polio doses (0-3) (kzgQRhOCadd). Concept codes are DHIS2 option UIDs.",
   "status": "draft",
   "experimental": true,

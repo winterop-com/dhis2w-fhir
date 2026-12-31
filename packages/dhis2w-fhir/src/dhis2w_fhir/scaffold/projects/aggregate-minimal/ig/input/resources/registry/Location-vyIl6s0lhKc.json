@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "vyIl6s0lhKc",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Barmoi Luma MCHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-location"
     ]

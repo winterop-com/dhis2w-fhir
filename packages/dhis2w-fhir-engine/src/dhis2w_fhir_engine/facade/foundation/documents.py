@@ -139,7 +139,7 @@ def build_terminology_pair(
             id=value_set_id,
             url=value_set_url,
             name=value_set_name,
-            title=terminology.title,
+            title=terminology.value_set_title,
             description=terminology.value_set_text,
             status=ig_status,
             experimental=experimental,

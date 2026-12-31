@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "aIsnJuZbmVA",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Dogoloya CHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-organization"
     ]

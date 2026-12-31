@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "FNnj3jKGS7i",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Bandajuma Clinic CHC (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-location"
     ]

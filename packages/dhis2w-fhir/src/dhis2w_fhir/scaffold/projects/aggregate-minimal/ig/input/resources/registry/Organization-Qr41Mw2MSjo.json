@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "Qr41Mw2MSjo",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Senthai MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-organization"
     ]

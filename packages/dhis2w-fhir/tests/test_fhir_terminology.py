@@ -122,7 +122,7 @@ _EXPECTED_CODE_SOURCE_VALUE_SET = {
         {"system": "http://dhis2.org/fhir/id/option-set-code", "value": "birth-type"},
     ],
     "name": "D2OS_BirthType_VS",
-    "title": "Birth type",
+    "title": "Birth type (value set)",
     "description": "DHIS2 option set Birth type (Xa1b2c3d4e5). Concept codes are DHIS2 option UIDs.",
     "status": "draft",
     "experimental": True,

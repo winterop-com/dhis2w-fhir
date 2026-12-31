@@ -702,11 +702,12 @@ export function attributeOptionComboExtensionUrl(questionnaire: Questionnaire): 
  * data clerk says out loud; the combo's own name - the category combo the data set rides, "Project"
  * - is what the person filling the form is actually choosing between. So the title of the published
  * vocabulary leads whenever there is one, and the artifact name is the honest fallback for a
- * project whose ValueSet states no title. One function, so the picker and the receipt say the same
+ * project whose ValueSet states no title. The words the title ends on to tell the combo's CodeSystem
+ * from its ValueSet are the guide's, and are left off here. One function, so the picker and the receipt say the same
  * thing about the same fact.
  */
 export function attributeOptionComboLabel(title: string | null | undefined): string {
-    const stated = (title ?? '').trim()
+    const stated = (title ?? '').trim().replace(/ \(category combo( value set)?\)$/, '')
     return stated === '' ? 'Attribute option combo' : `Reporting for ${stated}`
 }
 

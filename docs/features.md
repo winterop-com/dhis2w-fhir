@@ -787,6 +787,9 @@ Published as two FHIR-native artifacts:
 
 #### Terminology
 
+- **Every resource is listed under a name of its own**, which the IG publisher requires: a title
+  says which resource of a DHIS2 object it is, as `Sex (value set)`, and an organisation unit is
+  listed as `Bo (Organization)` and `Bo (Location)` while its `name` stays the DHIS2 name.
 - **Option sets** become CodeSystem/ValueSet pairs carrying both DHIS2
   identifiers and the set's DHIS2 attribute values on both halves, shipped as
   pre-built R4 JSON under `ig/input/resources/terminology/`, one

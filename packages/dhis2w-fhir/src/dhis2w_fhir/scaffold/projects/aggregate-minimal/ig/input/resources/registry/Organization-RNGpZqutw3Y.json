@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "RNGpZqutw3Y",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Kania (Masungbala) MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-organization"
     ]

@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "PMsF64R6OJX",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Bendugu (Mongo) CHC (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-organization"
     ]

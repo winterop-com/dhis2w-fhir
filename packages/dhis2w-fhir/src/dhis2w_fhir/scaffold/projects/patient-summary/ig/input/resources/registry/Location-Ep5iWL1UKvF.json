@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "Ep5iWL1UKvF",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Kurubonla CHC (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-location"
     ]
