@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef } from 'react'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { json } from '@codemirror/lang-json'
 import {
@@ -178,7 +178,9 @@ export function CodeMirrorEditor({
     // The callback is held in a ref rather than in the effect's dependencies: rebuilding the editor
     // because a parent re-rendered would drop the cursor mid-word.
     const report = useRef(onChange)
-    report.current = onChange
+    useLayoutEffect(() => {
+        report.current = onChange
+    }, [onChange])
 
     useEffect(() => {
         const parent = host.current

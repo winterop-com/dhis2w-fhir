@@ -1248,7 +1248,8 @@ function ReportingPeriodControl({
     // Counted back from today once per form rather than per keystroke. A page left open across
     // midnight keeps the list it was opened with, which is the same list every type but Daily
     // would draw again anyway - and the identifier box is what any period outside it is stated in.
-    const offered = useMemo(() => recentPeriods(periodType, new Date()), [periodType])
+    const [today] = useState(() => new Date())
+    const offered = useMemo(() => recentPeriods(periodType, today), [periodType, today])
     const [otherAsked, setOtherAsked] = useState(false)
     const listed = offered.some((option) => option.iso === iso)
     const typed = offered.length === 0 || otherAsked || (iso.trim() !== '' && !listed)

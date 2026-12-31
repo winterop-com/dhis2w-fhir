@@ -2818,31 +2818,12 @@ class ELMExpressionVisitor:
         if left is None or right is None:
             return None
 
-        left_is_interval = isinstance(left, CQLInterval)
-        right_is_interval = isinstance(right, CQLInterval)
-
-        if left_is_interval and right_is_interval:
-            # Interval before Interval: end of A < start of B
-            if left.high is None or right.low is None:
-                return None
-            is_before: bool = left.high < right.low
-            return is_before
-        elif left_is_interval:
-            # Interval before Point: end of A < B
-            if left.high is None:
-                return None
-            is_before = left.high < right
-            return is_before
-        elif right_is_interval:
-            # Point before Interval: A < start of B
-            if right.low is None:
-                return None
-            is_before = left < right.low
-            return is_before
-        else:
-            # Point before Point
-            is_before = left < right
-            return is_before
+        left_bound = left.high if isinstance(left, CQLInterval) else left
+        right_bound = right.low if isinstance(right, CQLInterval) else right
+        if left_bound is None or right_bound is None:
+            return None
+        is_before: bool = left_bound < right_bound
+        return is_before
 
     def _eval_after(self, node: dict[str, Any]) -> bool | None:
         """Check if after.
@@ -2857,31 +2838,12 @@ class ELMExpressionVisitor:
         if left is None or right is None:
             return None
 
-        left_is_interval = isinstance(left, CQLInterval)
-        right_is_interval = isinstance(right, CQLInterval)
-
-        if left_is_interval and right_is_interval:
-            # Interval after Interval: start of A > end of B
-            if left.low is None or right.high is None:
-                return None
-            is_after: bool = left.low > right.high
-            return is_after
-        elif left_is_interval:
-            # Interval after Point: start of A > B
-            if left.low is None:
-                return None
-            is_after = left.low > right
-            return is_after
-        elif right_is_interval:
-            # Point after Interval: A > end of B
-            if right.high is None:
-                return None
-            is_after = left > right.high
-            return is_after
-        else:
-            # Point after Point
-            is_after = left > right
-            return is_after
+        left_bound = left.low if isinstance(left, CQLInterval) else left
+        right_bound = right.high if isinstance(right, CQLInterval) else right
+        if left_bound is None or right_bound is None:
+            return None
+        is_after: bool = left_bound > right_bound
+        return is_after
 
     def _eval_starts(self, node: dict[str, Any]) -> bool | None:
         """Check if interval starts another."""

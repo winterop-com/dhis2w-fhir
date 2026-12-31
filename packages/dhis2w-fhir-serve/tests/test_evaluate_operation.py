@@ -90,7 +90,8 @@ def _inline(resource: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _named(body: dict[str, Any], name: str) -> dict[str, Any]:
     """The one parameter of that name, so a test says what it is about rather than counting positions."""
-    return next(parameter for parameter in body["parameter"] if parameter["name"] == name)
+    named: dict[str, Any] = next(parameter for parameter in body["parameter"] if parameter["name"] == name)
+    return named
 
 
 def _names(body: dict[str, Any]) -> list[str]:

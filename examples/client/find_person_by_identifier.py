@@ -56,7 +56,8 @@ def described(person: dict[str, Any]) -> str:
 def keyed_person(entries: list[dict[str, Any]]) -> dict[str, Any]:
     """The first person in a page carrying a key beyond their tracked entity UID, or else the first."""
     people = [entry["resource"] for entry in entries]
-    return next((person for person in people if len(person["identifier"]) > 1), people[0])
+    keyed: dict[str, Any] = next((person for person in people if len(person["identifier"]) > 1), people[0])
+    return keyed
 
 
 async def search(client: httpx2.AsyncClient, identifier: str) -> None:
