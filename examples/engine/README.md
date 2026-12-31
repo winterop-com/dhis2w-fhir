@@ -10,15 +10,16 @@ answers it second.
 
 The narrative these sit under is the [501 pages of the `d2w fhir` guide
 series](../../docs/index.md) — [FHIRPath](../../docs/501-fhirpath.md),
-[CQL](../../docs/501-cql.md), [quality measures](../../docs/501-measures.md), and
+[CQL](../../docs/501-cql.md), [quality measures](../../docs/501-measures.md),
+[profiles](../../docs/501-profiles.md), and
 [the FHIR version binding](../../docs/501-version-binding.md).
 
 ## What every example here is
 
 1. **Small, self-contained, and about one feature.** An example that teaches three things is three
    examples.
-2. **Instant, and offline.** The engine has no DHIS2 dependency and no web framework. Eight of the
-   nine examples read the inline Bundle in [`_bundle.py`](_bundle.py) and need nothing running — no
+2. **Instant, and offline.** The engine has no DHIS2 dependency and no web framework. Nine of the
+   ten examples read the inline Bundle in [`_bundle.py`](_bundle.py) and need nothing running — no
    profile, no server, no project on disk.
 3. **Verified.** `make verify-examples` runs every file in this directory on every pass.
 
@@ -30,6 +31,12 @@ FHIRPath is the smaller language: it points at parts of a resource and answers w
 | --- | --- |
 | [`fhirpath_basics.py`](fhirpath_basics.py) | Paths, `where()`, `first()`, `count()`, `exists()` over one Patient — and why every answer is a collection |
 | [`fhirpath_over_bundle.py`](fhirpath_over_bundle.py) | `ofType()` over a whole Bundle: pick a resource type out of the mix, filter it, and count what is left |
+
+## Check a document against a profile
+
+| File | Shows |
+| --- | --- |
+| [`check_profile.py`](check_profile.py) | `ProfileRegistry`: what a document got wrong, what could not be judged, and `conformsTo()` over the same profile |
 
 ## State clinical logic in CQL
 

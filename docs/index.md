@@ -53,7 +53,7 @@ not a menu - the pages build on each other left to right.
 | **You configure what the guide contains** | [Quickstart](101-quickstart.md), [Validate the instance](201-validate.md), then the 301 pages from [The settings file](301-fhir-toml.md) |
 | **You operate a project that already exists** | [Check an instance with doctor](201-doctor.md), then the 201 pages in order |
 | **You are new to FHIR entirely** | [Glossary](glossary.md), [FHIR for DHIS2 people](101-fhir-concepts.md), [What `d2w fhir` is and why](101-what-and-why.md) |
-| **You want to compute over FHIR data - expressions, logic, quality measures** | [FHIRPath](501-fhirpath.md), [CQL](501-cql.md), [Quality measures](501-measures.md), then [The FHIR version binding](501-version-binding.md) |
+| **You want to compute over FHIR data - expressions, logic, quality measures** | [FHIRPath](501-fhirpath.md), [CQL](501-cql.md), [Quality measures](501-measures.md), [Profiles](501-profiles.md), then [The FHIR version binding](501-version-binding.md) |
 
 ## Start here
 
@@ -169,6 +169,8 @@ logic against a served project or a seeded instance, and says so.
 - [Quality measures](501-measures.md) - the populations, the scoring rules, the
   `MeasureReport` that comes out, and the DHIS2 payoff: indicators published as
   computable measures.
+- [Profiles](501-profiles.md) - loading an IG package and checking a document against
+  a profile in it.
 - [The FHIR version binding](501-version-binding.md) - what is
   FHIR-version-neutral, what is R4-bound, and what an R5 sibling would provide.
 

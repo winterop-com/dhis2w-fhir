@@ -97,7 +97,7 @@ class _PrimitiveWithExtension:
     It also tracks the element name to support type checking.
     """
 
-    __slots__ = ("value", "extension_data", "element_name", "resource_type")
+    __slots__ = ("value", "extension_data", "element_name", "resource_type", "parent", "member_name")
 
     def __init__(
         self,
@@ -105,11 +105,15 @@ class _PrimitiveWithExtension:
         extension_data: dict[str, Any] | None = None,
         element_name: str | None = None,
         resource_type: str | None = None,
+        parent: dict[str, Any] | None = None,
+        member_name: str | None = None,
     ):
         self.value = value
         self.extension_data = extension_data or {}
         self.element_name = element_name
         self.resource_type = resource_type
+        self.parent = parent
+        self.member_name = element_name if member_name is None else member_name
 
     def __eq__(self, other: Any) -> bool:
         """For comparison, use the underlying value."""
@@ -141,6 +145,11 @@ class _PrimitiveWithExtension:
     def __ge__(self, other: Any) -> bool:
         greater_or_equal: bool = self.value >= _underlying_value(other)
         return greater_or_equal
+
+
+def typed_primitive(value: Any, type_name: str | None, extension_data: dict[str, Any] | None = None) -> Any:
+    """Present a primitive as the evaluator sees one navigated out of a resource, with its FHIR type and extensions."""
+    return _PrimitiveWithExtension(value, extension_data, type_name, member_name="")
 
 
 def unwrap_primitives(value: Any) -> Any:
@@ -922,19 +931,23 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                                 ext = extension_data[i] if i < len(extension_data) else None
                                 if _is_primitive(v):
                                     # Wrap ALL FHIR primitives to mark them as FHIR values
-                                    result.append(_PrimitiveWithExtension(v, ext or {}, member_name, resource_type))
+                                    result.append(
+                                        _PrimitiveWithExtension(v, ext or {}, member_name, resource_type, item)
+                                    )
                                 else:
                                     result.append(v)
                         else:
                             for v in value:
                                 if _is_primitive(v):
-                                    result.append(_PrimitiveWithExtension(v, {}, member_name, resource_type))
+                                    result.append(_PrimitiveWithExtension(v, {}, member_name, resource_type, item))
                                 else:
                                     result.append(v)
                     else:
                         if _is_primitive(value):
                             # Wrap ALL FHIR primitives to mark them as FHIR values
-                            wrapped = _PrimitiveWithExtension(value, extension_data or {}, member_name, resource_type)
+                            wrapped = _PrimitiveWithExtension(
+                                value, extension_data or {}, member_name, resource_type, item
+                            )
                             result.append(wrapped)
                         else:
                             result.append(value)
@@ -943,9 +956,9 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                     # In FHIR, a choice type like value[x] can be valueQuantity, valueString, etc.
                     for key in item:
                         if key.startswith(member_name) and len(key) > len(member_name):
-                            # Check if remaining part starts with uppercase (type name)
+                            # `value` reads `valueQuantity`, and `response` is not `responseCode`
                             suffix = key[len(member_name) :]
-                            if suffix[0].isupper():
+                            if self.ctx.fhir_binding.is_choice(member_name, suffix):
                                 poly_value = item[key]
                                 # Mark the value with its FHIR type from the choice
                                 if isinstance(poly_value, dict):
@@ -955,7 +968,9 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                                     # Wrap primitive choice values with type info
                                     # Map suffix to lowercase FHIR type name
                                     fhir_type = suffix[0].lower() + suffix[1:]
-                                    wrapped = _PrimitiveWithExtension(poly_value, {}, fhir_type, resource_type)
+                                    wrapped = _PrimitiveWithExtension(
+                                        poly_value, {}, fhir_type, resource_type, item, key
+                                    )
                                     result.append(wrapped)
                                 elif isinstance(poly_value, list):
                                     result.extend(poly_value)

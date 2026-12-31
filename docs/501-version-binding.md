@@ -40,7 +40,7 @@ version == "R5"` branches later. The engine does the opposite: it takes them as 
 ## The value
 
 `FhirVersionBinding` is the whole of the engine's version knowledge. It is a
-frozen pydantic model with six fields and no behaviour beyond two lookups:
+frozen pydantic model with eight fields and no behaviour beyond a few lookups:
 
 | Field | What it carries |
 | --- | --- |
@@ -49,6 +49,8 @@ frozen pydantic model with six fields and no behaviour beyond two lookups:
 | `patient_reference_paths` | Per resource type, the element paths that reference the subject patient. |
 | `default_patient_reference_paths` | The paths tried for resource types with no specific entry. |
 | `profile_base_urls` | Per resource type, the canonical base StructureDefinition URL `conformsTo()` compares against. |
+| `choice_elements` | The elements defined as `name[x]`, so `value` reads `valueQuantity` and `response` never reads `responseCode`. |
+| `choice_types` | The types such an element is written with. |
 | `builtin_libraries` | CQL libraries always resolvable under this binding. |
 
 Two accessors read it:
@@ -144,7 +146,8 @@ installs whichever binding a process should use when a caller passes none.
 
 ## What `conformsTo()` does with it
 
-The one FHIRPath function that reads the binding directly:
+With no profiles loaded, `conformsTo()` answers for a resource type's own base profile, and
+reads the binding to know which urls those are:
 
 ```python
 from dhis2w_fhir_engine import FHIRPathEvaluator, unwrap_primitives
@@ -164,7 +167,8 @@ unwrap_primitives(
 Nothing in the evaluator knows that `http://hl7.org/fhir/StructureDefinition` is the
 R4 canonical base. It asks the binding for the resource type's profile URL and
 compares. Under a different binding with a different base, the same expression
-answers against that base instead.
+answers against that base instead. Any other profile has to be loaded, which is what
+[Profiles](501-profiles.md) is about.
 
 ## What an R5 sibling would provide
 

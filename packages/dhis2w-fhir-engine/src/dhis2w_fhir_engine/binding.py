@@ -39,6 +39,14 @@ class FhirVersionBinding(BaseModel):
         default_factory=dict,
         description="Per resource type, the canonical base StructureDefinition URL used by conformsTo().",
     )
+    choice_elements: frozenset[str] = Field(
+        default=frozenset(),
+        description="The elements defined as `name[x]`, by name; empty reads any element as one.",
+    )
+    choice_types: frozenset[str] = Field(
+        default=frozenset(),
+        description="The type suffixes a choice element is written with, such as `Quantity` in `valueQuantity`.",
+    )
     builtin_libraries: tuple[BuiltinCqlLibrary, ...] = Field(
         default=(),
         description="CQL libraries always resolvable during evaluation under this binding.",
@@ -47,6 +55,12 @@ class FhirVersionBinding(BaseModel):
     def patient_paths_for(self, resource_type: str) -> tuple[str, ...]:
         """Return the patient reference paths for a resource type, falling back to the defaults."""
         return self.patient_reference_paths.get(resource_type, self.default_patient_reference_paths)
+
+    def is_choice(self, name: str, suffix: str) -> bool:
+        """Whether `name` followed by `suffix` is a choice element written with its type."""
+        if not self.choice_elements:
+            return suffix[:1].isupper()
+        return name in self.choice_elements and suffix in self.choice_types
 
     def profile_url_for(self, resource_type: str) -> str | None:
         """Return the canonical base profile URL for a resource type, or None when unknown."""
