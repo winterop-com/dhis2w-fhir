@@ -3,6 +3,7 @@
 from typing import Any
 
 from ...context import EvaluationContext
+from ...exceptions import FHIRPathError
 from ...functions import FunctionRegistry
 
 
@@ -78,22 +79,23 @@ def fn_extension(ctx: EvaluationContext, collection: list[Any], url: str) -> lis
 
 @FunctionRegistry.register("elementDefinition")
 def fn_element_definition(ctx: EvaluationContext, collection: list[Any]) -> list[Any]:
-    """Returns the FHIR ElementDefinition for each element in the input.
-
-    Note: Requires model information. Returns empty if no model available.
-    """
-    # This requires StructureDefinition information which we don't have yet
-    return []
+    """Returns the base ElementDefinition of each element, empty for one no loaded definition describes."""
+    if ctx.profiles is None:
+        return []
+    found = [ctx.profiles.element_definition(item, ctx) for item in collection]
+    return [definition for definition in found if definition is not None]
 
 
 @FunctionRegistry.register("slice")
 def fn_slice(ctx: EvaluationContext, collection: list[Any], structure: str, name: str) -> list[Any]:
-    """Returns elements that belong to a specific slice.
+    """Returns the elements a profile puts in the named slice.
 
-    Note: Requires StructureDefinition information. Returns empty if unavailable.
+    Raises:
+        FHIRPathError: The profile is not loaded, or has no such slice
     """
-    # This requires slice definitions which we don't have yet
-    return []
+    if ctx.profiles is None:
+        raise FHIRPathError(f"Cannot resolve profile {structure}: the context has no profiles loaded")
+    return ctx.profiles.in_slice(collection, str(structure), str(name), ctx)
 
 
 @FunctionRegistry.register("checkModifiers")
@@ -121,86 +123,27 @@ def fn_check_modifiers(ctx: EvaluationContext, collection: list[Any], *args: str
 
 @FunctionRegistry.register("conformsTo")
 def fn_conforms_to(ctx: EvaluationContext, collection: list[Any], profile: str) -> list[bool]:
-    """Returns true if the resource conforms to the specified profile.
+    """Returns whether each element conforms to a profile, judged against the profile's definition.
 
-    Performs basic profile conformance checking:
-    1. Checks if the resource's meta.profile includes the specified profile URL
-    2. If no meta.profile, checks if the profile matches the resource's base type
+    What `meta.profile` claims plays no part. Without loaded profiles only the binding's own base
+    profiles can be answered, by resource type.
 
-    For full profile validation with constraint checking, a profile validator
-    would be needed. This implementation provides basic conformance checking
-    suitable for most common use cases.
-
-    Args:
-        ctx: Evaluation context
-        collection: Collection of resources to check
-        profile: The canonical URL of the profile to check conformance against
-
-    Returns:
-        List containing true/false for each item in the collection
+    Raises:
+        FHIRPathError: The profile cannot be resolved
     """
-    result: list[bool] = []
-
-    for item in collection:
-        if not isinstance(item, dict):
-            result.append(False)
-            continue
-
-        # Check if resource declares conformance to the profile
-        meta = item.get("meta")
-        if isinstance(meta, dict):
-            profiles = meta.get("profile", [])
-            if isinstance(profiles, list):
-                # Direct profile match
-                if profile in profiles:
-                    result.append(True)
-                    continue
-
-                # Check for version-independent match (profile URL without version)
-                profile_base = profile.split("|")[0] if "|" in profile else profile
-                for declared_profile in profiles:
-                    declared_base = declared_profile.split("|")[0] if "|" in declared_profile else declared_profile
-                    if profile_base == declared_base:
-                        result.append(True)
-                        break
-                else:
-                    # No match in declared profiles - check base type
-                    result.append(_check_base_type_conformance(ctx, item, profile))
-            else:
-                # No profiles array
-                result.append(_check_base_type_conformance(ctx, item, profile))
-        else:
-            # No meta - check base type
-            result.append(_check_base_type_conformance(ctx, item, profile))
-
-    return result
+    if ctx.profiles is not None:
+        return [ctx.profiles.conforms(item, str(profile), ctx) for item in collection]
+    return [_has_base_type(ctx, item, str(profile)) for item in collection]
 
 
-def _check_base_type_conformance(ctx: EvaluationContext, resource: dict[str, Any], profile: str) -> bool:
-    """Check whether a resource's type alone satisfies a profile URL.
-
-    Args:
-        ctx: Evaluation context carrying the FHIR version binding
-        resource: The FHIR resource dictionary
-        profile: The profile URL
-
-    Returns:
-        True when the resource type matches the profile's target
-    """
-    resource_type = resource.get("resourceType", "")
-    if not resource_type:
-        return False
-
-    # Strip any version suffix before comparing, e.g. ".../Patient|4.0.1".
-    profile_base = profile.split("|")[0]
-
-    # Direct match: the profile URL ends with /ResourceType.
-    if profile_base.endswith(f"/{resource_type}"):
-        return True
-
-    # The binding knows the canonical base profile for the resource type, and a derived profile
-    # cannot be confirmed without its StructureDefinition.
-    return profile_base == ctx.fhir_binding.profile_url_for(resource_type)
+def _has_base_type(ctx: EvaluationContext, element: Any, profile: str) -> bool:
+    """Whether an element is of the resource type whose base profile is named."""
+    url = profile.partition("|")[0]
+    base, _, name = url.rpartition("/")
+    bases = {known.rpartition("/")[0] for known in ctx.fhir_binding.profile_base_urls.values()}
+    if base not in bases or not name[:1].isupper() or name in ("Resource", "DomainResource"):
+        raise FHIRPathError(f"Cannot resolve profile {profile}: the context has no profiles loaded")
+    return isinstance(element, dict) and element.get("resourceType") == name
 
 
 def _extract_code_system(item: Any) -> tuple[str | None, str | None]:

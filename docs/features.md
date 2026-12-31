@@ -4214,6 +4214,13 @@ message rather than counted as nonmembership; the group holding it carries no
 `measure_score`, and `to_fhir()` emits `status: "error"` with a contained
 `OperationOutcome` listing the failures.
 
+`ProfileRegistry` loads StructureDefinitions and FHIR packages (`package.tgz`) and
+checks a document against a profile: cardinality, unknown elements, fixed and pattern
+values, slices, required bindings and invariants. The report lists each violation with
+its path, and separately what could not be decided. On an evaluation context it is what
+FHIRPath's `conformsTo()`, `slice()` and `elementDefinition()` answer from; a profile
+that is not loaded is an error. See [Profiles](501-profiles.md).
+
 It owns the R4 resource models at `dhis2w_fhir_engine.r4.resources`: `Patient`,
 `Bundle`, `QuestionnaireResponse`, `Composition`, `Extension`, and the rest.
 Every model is closed, frozen, and alias-aware, so
@@ -4245,7 +4252,7 @@ both depend on it.
   [Quality measures](501-measures.md), and
   [The FHIR version binding](501-version-binding.md) - the 501 guide series.
 - [`examples/engine/`](https://github.com/winterop-com/dhis2w-fhir/tree/main/examples/engine) -
-  nine runnable examples, one feature apiece.
+  ten runnable examples, one feature apiece.
 
 ---
 

@@ -94,9 +94,12 @@ def _is_type(item: Any, type_name: str, allow_subtype: bool = True) -> bool:
     is_fhir_value = isinstance(item, _PrimitiveWithExtension)
     element_name = None
     resource_type = None
+    choice_type = None
     if is_fhir_value:
         element_name = item.element_name
         resource_type = item.resource_type
+        # A choice element is known by its type, `dateTime`, and not by the key it sits under, `effectiveDateTime`
+        choice_type = element_name if item.member_name != element_name else None
         item = item.value  # Unwrap for type checking
 
     # Parse namespace prefix
@@ -163,13 +166,21 @@ def _is_type(item: Any, type_name: str, allow_subtype: bool = True) -> bool:
         # Check if we have FHIR element metadata that says this is a string subtype
         if is_fhir_value and element_name and not allow_subtype:
             # Look up the element type from our mapping
-            element_type = _FHIR_ELEMENT_TYPES.get((resource_type, element_name))
+            element_type = choice_type or _FHIR_ELEMENT_TYPES.get((resource_type, element_name))
             if element_type and element_type != "string":
                 # This is a string subtype (code, uri, etc.), not a plain string
                 # For exact type matching (as/ofType), return False
                 return False
         # For is() with allow_subtype=True, string subtypes ARE strings
         return isinstance(item, str)
+
+    # A FHIR date or time is a string in JSON, so only what is known of its element tells it apart
+    if type_name in ("date", "dateTime", "instant", "time"):
+        if namespace == "System" or not element_name:
+            return False
+        return isinstance(item, str) and type_name == (
+            choice_type or _FHIR_ELEMENT_TYPES.get((resource_type, element_name))
+        )
 
     # Handle FHIR string-based element types (subtypes of string)
     if type_name in ("code", "id", "uri", "url", "canonical", "oid", "uuid", "markdown", "xhtml", "base64Binary"):

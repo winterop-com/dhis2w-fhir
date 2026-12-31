@@ -2,10 +2,12 @@
 
 from typing import Any
 
+import pytest
+
 from dhis2w_fhir_engine.evaluation.context import EvaluationContext
+from dhis2w_fhir_engine.evaluation.exceptions import FHIRPathError
 from dhis2w_fhir_engine.evaluation.fhirpath.functions.fhir import (
     fn_check_modifiers,
-    fn_conforms_to,
     fn_element_definition,
     fn_extension,
     fn_html_checks,
@@ -249,21 +251,10 @@ class TestUnimplementedFunctions:
         result = fn_element_definition(ctx, [{"resourceType": "Patient"}])
         assert result == []
 
-    def test_slice_returns_empty(self) -> None:
-        """Test slice returns empty."""
-        ctx = EvaluationContext()
-        result = fn_slice(ctx, [{"resourceType": "Patient"}], "profile", "slice-name")
-        assert result == []
-
-    def test_conforms_to_basic(self) -> None:
-        """Test conformsTo basic functionality."""
-        ctx = EvaluationContext()
-        # Resource without matching profile should return False
-        result = fn_conforms_to(ctx, [{"resourceType": "Patient"}], "http://example.org/custom-profile")
-        assert result == [False]
-        # Resource should conform to its base type profile
-        result = fn_conforms_to(ctx, [{"resourceType": "Patient"}], "http://hl7.org/fhir/StructureDefinition/Patient")
-        assert result == [True]
+    def test_slice_without_profiles_is_an_error(self) -> None:
+        """Test slice cannot resolve a profile when none are loaded."""
+        with pytest.raises(FHIRPathError, match="Cannot resolve profile"):
+            fn_slice(EvaluationContext(), [{"resourceType": "Patient"}], "profile", "slice-name")
 
     def test_member_of_returns_empty(self) -> None:
         """Test memberOf returns empty."""

@@ -24,6 +24,22 @@ class TerminologyProvider(Protocol):
         ...
 
 
+class ProfileProvider(Protocol):
+    """Protocol for the profile operations FHIRPath calls: conformsTo(), elementDefinition() and slice()."""
+
+    def conforms(self, element: Any, profile: str, context: "EvaluationContext") -> bool:
+        """Report whether an element conforms to a profile, raising when the profile cannot be resolved."""
+        ...
+
+    def element_definition(self, element: Any, context: "EvaluationContext") -> dict[str, Any] | None:
+        """Return the ElementDefinition of an element of the context's resource, None when it has none loaded."""
+        ...
+
+    def in_slice(self, elements: list[Any], profile: str, name: str, context: "EvaluationContext") -> list[Any]:
+        """Return the elements a profile puts in a named slice, raising when either cannot be resolved."""
+        ...
+
+
 class ModelProvider(Protocol):
     """Protocol for FHIR model information (needed by CQL)."""
 
@@ -52,6 +68,7 @@ class EvaluationContext:
         reference_resolver: Callable[[str], dict[str, Any] | None] | None = None,
         terminology_provider: TerminologyProvider | None = None,
         fhir_binding: FhirVersionBinding | None = None,
+        profiles: ProfileProvider | None = None,
     ):
         """Initialize evaluation context.
 
@@ -63,6 +80,7 @@ class EvaluationContext:
             reference_resolver: Callback to resolve FHIR references
             terminology_provider: Provider for terminology operations (memberOf, subsumes)
             fhir_binding: FHIR version binding; the installed default is used when omitted
+            profiles: Loaded profiles, for conformsTo(), elementDefinition() and slice()
         """
         self.resource = as_resource_dict(resource)
         self.root_resource = as_resource_dict(root_resource) or self.resource
@@ -70,6 +88,7 @@ class EvaluationContext:
         self.now = now
         self.reference_resolver = reference_resolver
         self.terminology_provider = terminology_provider
+        self.profiles = profiles
         self.fhir_binding = resolve_binding(fhir_binding)
 
         # Variable stack for $this, $index, $total
@@ -188,6 +207,7 @@ class EvaluationContext:
             reference_resolver=self.reference_resolver,
             terminology_provider=self.terminology_provider,
             fhir_binding=self.fhir_binding,
+            profiles=self.profiles,
         )
         child_ctx._constants = self._constants.copy()
         child_ctx._function_overrides = self._function_overrides.copy()

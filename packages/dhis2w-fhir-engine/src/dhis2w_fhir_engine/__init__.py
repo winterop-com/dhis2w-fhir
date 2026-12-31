@@ -21,6 +21,8 @@ from .r4 import (
     MeasureEvaluator,
     MeasureReport,
     PatientBundleDataSource,
+    ProfileRegistry,
+    ProfileReport,
 )
 
 set_default_binding(R4_BINDING)
@@ -59,4 +61,7 @@ __all__ = [
     "MeasureEvaluator",
     "MeasureReport",
     "PatientBundleDataSource",
+    # R4 profiles
+    "ProfileRegistry",
+    "ProfileReport",
 ]

@@ -19,7 +19,7 @@ example below passes no binding at all.
 
 The four guides that teach what these names do are
 [FHIRPath](501-fhirpath.md), [CQL](501-cql.md), [Quality measures](501-measures.md), and
-[The FHIR version binding](501-version-binding.md). Nine runnable examples live in
+[The FHIR version binding](501-version-binding.md). Ten runnable examples live in
 [`examples/engine/`](https://github.com/winterop-com/dhis2w-fhir/tree/main/examples/engine).
 
 ## When to reach for it
@@ -240,6 +240,13 @@ Populations, scoring, and the report - the typed result plus `to_fhir()`, which 
 R4 `MeasureReport`.
 
 ::: dhis2w_fhir_engine.r4.measure
+
+### FHIR R4: profiles
+
+Loading StructureDefinitions and FHIR packages, and checking a document against a profile. See
+[Profiles](501-profiles.md).
+
+::: dhis2w_fhir_engine.r4.profiles
 
 ### FHIR R4: terminology
 

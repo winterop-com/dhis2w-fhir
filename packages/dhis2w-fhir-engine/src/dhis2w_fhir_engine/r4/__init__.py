@@ -29,6 +29,7 @@ from .measure import (
     PopulationType,
     StratifierResult,
 )
+from .profiles import ProfileIssue, ProfileIssueKind, ProfileRegistry, ProfileReport
 from .terminology import (
     CodeableConcept,
     Coding,
@@ -57,6 +58,11 @@ __all__ = [
     "FHIRDataSource",
     "InMemoryDataSource",
     "PatientBundleDataSource",
+    # Profiles
+    "ProfileIssue",
+    "ProfileIssueKind",
+    "ProfileRegistry",
+    "ProfileReport",
     # Measure evaluation
     "EvaluationError",
     "EvaluationErrorKind",
