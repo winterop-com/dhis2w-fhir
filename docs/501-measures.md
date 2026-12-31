@@ -35,6 +35,13 @@ Five names carry almost every measure:
 | **Numerator** | The ones who met the measure. |
 | **Numerator exclusion** | People removed from the numerator, but *left in* the denominator. |
 
+A population is drawn from the one before it, so meeting its criteria is not enough
+to be counted in it. The denominator is taken from the initial population, and the
+numerator from the denominator less its exclusions: a person who met the numerator's
+criteria and was never in the denominator is in neither half, and cannot push the
+score up. The library therefore states each population's own criteria and nothing
+about the others.
+
 The two exclusions are the reason this vocabulary exists rather than one fraction.
 A child with a documented contraindication belongs in neither half - that is a
 denominator exclusion. A dose recorded twice should count once - that is a
@@ -98,6 +105,12 @@ The scoring rule says what the counts mean.
 | `COHORT` | Who qualified. Membership is the whole answer; there is no fraction. |
 | `CONTINUOUS_VARIABLE` | An observation aggregated over a measure population. |
 
+Scoring also decides where the numerator is drawn from. A ratio's two halves are
+independent, so its numerator is taken from the initial population; every other
+scoring takes it from the denominator. A **denominator exception** - a person who did
+not meet the numerator, for a reason that excuses it - counts only while the
+numerator is unmet.
+
 The engine computes a `measure_score` for proportion measures. For a cohort the
 score is `None`, deliberately - the populations *are* the report:
 
@@ -120,6 +133,17 @@ Same library, same memberships, different question asked of them.
 ```python
 report = evaluator.evaluate_population(patients, data_source=data_source)
 group = report.groups[0]
+```
+
+A library that declares parameters takes their values here, by name. One left out
+keeps the default the library gives it:
+
+```python
+report = evaluator.evaluate_population(
+    patients,
+    data_source=data_source,
+    parameters={"Measurement Period": CQLInterval(low=FHIRDate(year=2024), high=FHIRDate(year=2024))},
+)
 ```
 
 The report carries the counts, and for each population the identifiers of the
@@ -186,6 +210,19 @@ to_fhir() -> a MeasureReport, status complete, type summary
   counts    {"initial-population": 4, "denominator": 4, "denominator-exclusion": 0, "numerator": 3}
   score     0.75
 ```
+
+R4 requires a `period`, and the report takes it from the library's `Measurement
+Period` parameter at the value it was evaluated with. A half-open interval is
+written as the inclusive period FHIR means - `[2024-01-01, 2025-01-01)` ends on
+`2024-12-31` - and a time of day written without an offset takes the evaluation's. A
+library with no such parameter has its period named by the caller:
+
+```python
+report = evaluator.evaluate_population(patients, period=Period(start="2024-01-01", end="2024-12-31"))
+```
+
+With neither, the element is there and says its value is unknown, on the standard
+data-absent-reason extension: the engine does not invent the dates a report covers.
 
 That resource is the deliverable. The logic stays in the library, published and
 versioned; the answer travels as FHIR, and the receiving system needs no CQL engine

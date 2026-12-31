@@ -3,13 +3,16 @@
 Tests the MeasureEvaluator class for evaluating clinical quality measures.
 """
 
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 
 from dhis2w_fhir_engine.evaluation.cql import (
     CQLEvaluator,
 )
+from dhis2w_fhir_engine.evaluation.cql.types import CQLInterval
+from dhis2w_fhir_engine.evaluation.types import FHIRDate, FHIRDateTime
 from dhis2w_fhir_engine.r4 import (
     InMemoryDataSource,
     MeasureEvaluator,
@@ -18,6 +21,7 @@ from dhis2w_fhir_engine.r4 import (
 )
 from dhis2w_fhir_engine.r4.measure import (
     EVALUATION_ERROR_EXTENSION_URL,
+    MEASURE_POPULATION_SYSTEM,
     EvaluationErrorKind,
     GroupResult,
     MeasureGroup,
@@ -27,7 +31,9 @@ from dhis2w_fhir_engine.r4.measure import (
     PatientResult,
     PopulationCount,
     StratifierResult,
+    nest_populations,
 )
+from dhis2w_fhir_engine.r4.resources import DATA_ABSENT_REASON_EXTENSION_URL, Period
 
 # ============================================================================
 # Test Data
@@ -525,8 +531,8 @@ class TestMeasureReport:
         """Test converting MeasureReport to FHIR."""
         report = MeasureReport(
             measure_id="TestMeasure",
-            period_start=datetime(2024, 1, 1),
-            period_end=datetime(2024, 12, 31),
+            period_start=datetime(2024, 1, 1, tzinfo=UTC),
+            period_end=datetime(2024, 12, 31, tzinfo=UTC),
         )
 
         fhir = report.to_fhir()
@@ -536,7 +542,7 @@ class TestMeasureReport:
         assert fhir["type"] == "summary"
         assert fhir["measure"] == "TestMeasure"
         assert "period" in fhir
-        assert fhir["period"]["start"] == "2024-01-01T00:00:00"
+        assert fhir["period"] == {"start": "2024-01-01T00:00:00+00:00", "end": "2024-12-31T00:00:00+00:00"}
 
     def test_measure_report_to_fhir_with_populations(self) -> None:
         """Test converting MeasureReport with populations to FHIR."""
@@ -1044,3 +1050,253 @@ class TestEvaluationErrors:
         assert report.groups[0].measure_score == 1.0
         assert fhir["status"] == "complete"
         assert "contained" not in fhir
+
+
+# ============================================================================
+# Population nesting
+# ============================================================================
+
+NESTED_MEASURE = """
+library NestedPopulations version '1.0'
+using FHIR version '4.0.1'
+context Patient
+define "Initial Population": true
+define "Denominator": AgeInYears() >= 18
+define "Numerator": Patient.gender = 'female'
+define "Stratifier Gender": Patient.gender
+"""
+
+
+def _nested_cohort() -> list[dict[str, Any]]:
+    """Two adults and two children, one of each gender."""
+    return [
+        create_patient("adult-man", 45),
+        create_patient("girl", 5, "female"),
+        create_patient("adult-woman", 45, "female"),
+        create_patient("boy", 5),
+    ]
+
+
+class TestPopulationNesting:
+    """A population is counted out of the one it is drawn from, never on its own criteria alone."""
+
+    def test_a_numerator_case_outside_the_denominator_is_not_counted(self) -> None:
+        """A child meeting the numerator criteria is in neither half of an adults' measure."""
+        evaluator = MeasureEvaluator()
+        evaluator.load_measure(NESTED_MEASURE)
+        group = evaluator.evaluate_population(_nested_cohort()).groups[0]
+
+        assert group.populations["denominator"].patients == ["adult-man", "adult-woman"]
+        assert group.populations["numerator"].patients == ["adult-woman"]
+        assert group.measure_score == 0.5
+
+    def test_strata_count_the_same_memberships(self) -> None:
+        """The stratum holding the girl counts her in the initial population alone."""
+        evaluator = MeasureEvaluator()
+        evaluator.load_measure(NESTED_MEASURE)
+        group = evaluator.evaluate_population(_nested_cohort()).groups[0]
+
+        female = next(stratum for stratum in group.stratifiers["Stratifier Gender"] if stratum.value == "female")
+        assert {code: count.count for code, count in female.populations.items()} == {
+            "initial-population": 2,
+            "denominator": 1,
+            "numerator": 1,
+        }
+
+    def test_a_ratio_numerator_is_drawn_from_the_initial_population(self) -> None:
+        """A ratio's two halves are independent, so the girl counts in the numerator."""
+        evaluator = MeasureEvaluator()
+        evaluator.load_measure(NESTED_MEASURE)
+        evaluator.set_scoring(MeasureScoring.RATIO)
+        group = evaluator.evaluate_population(_nested_cohort()).groups[0]
+
+        assert group.populations["numerator"].patients == ["girl", "adult-woman"]
+
+    @pytest.mark.parametrize(
+        ("scoring", "met", "expected"),
+        [
+            (MeasureScoring.PROPORTION, {"denominator", "numerator"}, set()),
+            (MeasureScoring.RATIO, {"numerator"}, set()),
+            (
+                MeasureScoring.PROPORTION,
+                {"initial-population", "denominator", "denominator-exclusion", "numerator", "numerator-exclusion"},
+                {"initial-population", "denominator", "denominator-exclusion"},
+            ),
+            (
+                MeasureScoring.RATIO,
+                {"initial-population", "denominator", "denominator-exclusion", "numerator"},
+                {"initial-population", "denominator", "denominator-exclusion", "numerator"},
+            ),
+            (
+                MeasureScoring.PROPORTION,
+                {"initial-population", "denominator", "numerator", "denominator-exception"},
+                {"initial-population", "denominator", "numerator"},
+            ),
+            (
+                MeasureScoring.PROPORTION,
+                {"initial-population", "denominator", "denominator-exception"},
+                {"initial-population", "denominator", "denominator-exception"},
+            ),
+            (
+                MeasureScoring.CONTINUOUS_VARIABLE,
+                {"initial-population", "measure-population", "measure-population-exclusion", "measure-observation"},
+                {"initial-population", "measure-population", "measure-population-exclusion"},
+            ),
+            (MeasureScoring.CONTINUOUS_VARIABLE, {"measure-population"}, set()),
+        ],
+    )
+    def test_nesting_by_scoring(self, scoring: MeasureScoring, met: set[str], expected: set[str]) -> None:
+        """Each scoring type draws its populations from the ones the Quality Measure IG names."""
+        criteria = {population.value: population.value in met for population in PopulationType}
+        members = nest_populations(criteria, scoring)
+        assert {code for code, member in members.items() if member} == expected
+
+    def test_an_undeclared_population_constrains_nothing(self) -> None:
+        """A measure with no denominator still counts its numerator."""
+        assert nest_populations({"numerator": True}, MeasureScoring.PROPORTION) == {"numerator": True}
+
+
+# ============================================================================
+# Reporting period and parameters
+# ============================================================================
+
+
+def _period_measure(parameter: str = "") -> str:
+    """A measure library whose one population needs no data, declaring whatever parameter is given."""
+    return f"""
+library Periodic version '1.0'
+using FHIR version '4.0.1'
+{parameter}
+context Patient
+define "Initial Population": true
+"""
+
+
+class TestReportingPeriod:
+    """R4 requires `MeasureReport.period`, inclusive at both ends and with an offset on any time of day."""
+
+    def _report(self, source: str, **arguments: Any) -> MeasureReport:
+        """Evaluate one patient, and state an evaluation moment whose offset is known."""
+        evaluator = MeasureEvaluator()
+        evaluator.load_measure(source)
+        report = evaluator.evaluate_population([create_patient("p1", 30)], **arguments)
+        return report.model_copy(update={"evaluated_at": datetime(2025, 2, 1, 9, tzinfo=timezone(timedelta(hours=1)))})
+
+    def test_an_open_ended_datetime_interval_ends_inside_its_bound(self) -> None:
+        """`[2024, 2025)` covers up to the last millisecond of 2024, in the offset of the evaluation."""
+        report = self._report(
+            _period_measure(
+                'parameter "Measurement Period" Interval<DateTime>\n'
+                "    default Interval[@2024-01-01T00:00:00.0, @2025-01-01T00:00:00.0)"
+            )
+        )
+        assert report.to_fhir()["period"] == {
+            "start": "2024-01-01T00:00:00+01:00",
+            "end": "2024-12-31T23:59:59.999+01:00",
+        }
+
+    def test_a_date_interval_stays_at_date_precision(self) -> None:
+        """An `Interval<Date>` states days, and a half-open one ends on the day before."""
+        closed = 'parameter "Measurement Period" Interval<Date> default Interval[@2024-01-01, @2024-06-30]'
+        half_open = 'parameter "Measurement Period" Interval<Date> default Interval[@2024-01-01, @2024-07-01)'
+        expected = {"start": "2024-01-01", "end": "2024-06-30"}
+        assert self._report(_period_measure(closed)).to_fhir()["period"] == expected
+        assert self._report(_period_measure(half_open)).to_fhir()["period"] == expected
+
+    @pytest.mark.parametrize(
+        ("low", "high", "expected"),
+        [
+            (FHIRDate(year=2024), FHIRDate(year=2025), {"start": "2024", "end": "2024"}),
+            (FHIRDate(year=2024, month=1), FHIRDate(year=2025, month=1), {"start": "2024-01", "end": "2024-12"}),
+            (date(2024, 3, 1), date(2024, 4, 1), {"start": "2024-03-01", "end": "2024-03-31"}),
+            (
+                FHIRDateTime(year=2024, month=1, day=1, hour=0, tz_offset="Z"),
+                datetime(2024, 1, 2, tzinfo=UTC),
+                {"start": "2024-01-01T00:00:00+00:00", "end": "2024-01-01T23:59:59.999+00:00"},
+            ),
+        ],
+    )
+    def test_a_supplied_measurement_period_is_the_one_reported(
+        self, low: object, high: object, expected: dict[str, str]
+    ) -> None:
+        """The value a caller evaluates with replaces the library's default in the report too."""
+        report = self._report(
+            _period_measure('parameter "Measurement Period" Interval<Date> default Interval[@2020-01-01, @2020-12-31]'),
+            parameters={"Measurement Period": CQLInterval(low=low, high=high, high_closed=False)},
+        )
+        assert report.to_fhir()["period"] == expected
+
+    def test_a_stated_period_wins_over_the_library(self) -> None:
+        """`period` names what the report covers whether or not the library has a parameter for it."""
+        stated = Period(start="2024-01-01", end="2024-03-31T23:59:59Z")
+        library = _period_measure(
+            'parameter "Measurement Period" Interval<Date> default Interval[@2020-01-01, @2020-12-31]'
+        )
+        for source in (_period_measure(), library):
+            assert self._report(source, period=stated).to_fhir()["period"] == {
+                "start": "2024-01-01",
+                "end": "2024-03-31T23:59:59+00:00",
+            }
+
+    def test_a_malformed_period_is_refused(self) -> None:
+        """A bound that is no FHIR dateTime fails where it is given rather than in the report."""
+        with pytest.raises(ValueError, match="Not a FHIR dateTime: 'last year'"):
+            self._report(_period_measure(), period=Period(start="last year"))
+
+    def test_a_report_nobody_gave_a_period_says_so(self) -> None:
+        """The required element is present and states that its value is unknown."""
+        assert self._report(_period_measure()).to_fhir()["period"] == {
+            "extension": [{"url": DATA_ABSENT_REASON_EXTENSION_URL, "valueCode": "unknown"}]
+        }
+
+    def test_the_report_date_carries_an_offset(self) -> None:
+        """A dateTime with a time of day always states its offset, a naive one taking the machine's."""
+        assert self._report(_period_measure()).to_fhir()["date"] == "2025-02-01T09:00:00+01:00"
+        naive = MeasureReport(measure_id="Naive", evaluated_at=datetime(2025, 2, 1, 9)).to_fhir()["date"]
+        assert datetime.fromisoformat(naive).tzinfo is not None
+        assert MeasureReport(measure_id="Default").evaluated_at.tzinfo is not None
+
+    def test_every_population_code_names_its_code_system(self) -> None:
+        """A group's populations and a stratum's are both coded in the R4 measure-population system."""
+        evaluator = MeasureEvaluator()
+        evaluator.load_measure(NESTED_MEASURE)
+        group = evaluator.evaluate_population(_nested_cohort()).to_fhir()["group"][0]
+        strata = [stratum for stratifier in group["stratifier"] for stratum in stratifier["stratum"]]
+        populations = [*group["population"], *(entry for stratum in strata for entry in stratum["population"])]
+        assert len(populations) > 3
+        assert {entry["code"]["coding"][0]["system"] for entry in populations} == {MEASURE_POPULATION_SYSTEM}
+
+
+class TestMeasureParameters:
+    """A measure is evaluated with the parameter values the caller gives, and the defaults otherwise."""
+
+    LIBRARY = """
+library Parameterised version '1.0'
+using FHIR version '4.0.1'
+parameter Limit Integer default 100
+context Patient
+define "Initial Population": true
+define "Denominator": true
+define "Numerator": Limit < 50
+define "Stratifier Limit": Limit
+"""
+
+    def test_evaluate_patient_takes_parameters(self) -> None:
+        """The value given reaches the populations and the stratifiers of one evaluation, and no later one."""
+        evaluator = MeasureEvaluator()
+        evaluator.load_measure(self.LIBRARY)
+        patient = create_patient("p1", 30)
+
+        given = evaluator.evaluate_patient(patient, parameters={"Limit": 10})
+        assert given.populations_for("default")["numerator"] is True
+        assert given.stratifier_values_for("default") == {"Stratifier Limit": 10}
+        assert evaluator.evaluate_patient(patient).populations_for("default")["numerator"] is False
+
+    def test_evaluate_population_passes_parameters_to_every_patient(self) -> None:
+        """Every person in the cohort is evaluated with the same values."""
+        evaluator = MeasureEvaluator()
+        evaluator.load_measure(self.LIBRARY)
+        cohort = [create_patient("p1", 30), create_patient("p2", 40)]
+
+        assert evaluator.evaluate_population(cohort).groups[0].measure_score == 0.0
+        assert evaluator.evaluate_population(cohort, parameters={"Limit": 10}).groups[0].measure_score == 1.0
