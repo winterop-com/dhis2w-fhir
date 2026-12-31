@@ -4218,7 +4218,10 @@ It owns the R4 resource models at `dhis2w_fhir_engine.r4.resources`: `Patient`,
 `Bundle`, `QuestionnaireResponse`, `Composition`, `Extension`, and the rest.
 Every model is closed, frozen, and alias-aware, so
 `model_dump_json(exclude_none=True, by_alias=True)` reproduces the wire document
-key for key. A name is defined once, and every package imports it from here.
+key for key. A name is defined once, and every package imports it from here. A
+document another FHIR server wrote is read with `Model.read_document(document)`,
+which validates the elements the model names and keeps the rest on `model_extra`
+instead of refusing them.
 
 Every entry point that ingests a resource - the evaluation contexts, the
 FHIRPath, CQL, and ELM evaluators, the data sources, the measure evaluator -

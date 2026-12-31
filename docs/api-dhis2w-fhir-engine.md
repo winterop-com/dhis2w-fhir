@@ -184,7 +184,22 @@ from - `Extension`, `Reference`, `Coding`, `CodeableConcept`, `Identifier`, `Met
 
 Every model is closed (`extra="forbid"`) and frozen, and every optional field defaults to `None`, so
 `model_dump_json(exclude_none=True, by_alias=True)` reproduces the wire document key for key. The
-open `JsonResource` is the single exception, for a document carried through verbatim. `dhis2w_fhir_engine.r4.resources`
+open `JsonResource` is the single exception, for a document carried through verbatim.
+
+A document another FHIR server wrote may carry any element R4 defines. `Model.read_document(document)`
+reads it: the elements the model names are validated as always, and the rest are kept on the
+`model_extra` of the element that carried them. An expression evaluated over the model reaches both. A
+dump writes the named elements alone.
+
+```python
+from dhis2w_fhir_engine.r4.resources import Patient
+
+patient = Patient.read_document({"resourceType": "Patient", "id": "p1", "maritalStatus": {"text": "Married"}})
+patient.model_extra
+# {'maritalStatus': {'text': 'Married'}}
+```
+
+`dhis2w_fhir_engine.r4.resources`
 re-exports this whole family for capture code; the terminology models in
 `dhis2w_fhir_engine.r4.terminology` are a separate, open family for the terminology-service
 operations, so `Coding`, `CodeableConcept`, and `ValueSet` exist in both places - import each from its
