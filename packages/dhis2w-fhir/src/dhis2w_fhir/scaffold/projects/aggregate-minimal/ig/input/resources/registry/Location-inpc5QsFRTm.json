@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "inpc5QsFRTm",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Kamassasa CHC (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-location"
     ]

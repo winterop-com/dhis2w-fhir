@@ -168,7 +168,7 @@ test('a category option combo digs down into the category options it is composed
 
     // Landed on the category, filtered to the very option the combo names.
     await expect(page).toHaveURL(/#\/terminology\/CodeSystem\/d2-cat-yY2bQYqNt0o-cs\?code=i4Nbp8S2G6A$/)
-    await expect(page.getByRole('heading', { name: 'Project', level: 2, exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Project (category)', level: 2, exact: true })).toBeVisible()
     await expect(page.getByRole('textbox', { name: 'Filter concepts' })).toHaveValue('i4Nbp8S2G6A')
     await expect(page.getByTestId('status-bar-summary')).toContainText(/Showing 1 of 1 concept$/)
     await expect(page.getByRole('row').filter({ hasText: 'i4Nbp8S2G6A' })).toContainText(

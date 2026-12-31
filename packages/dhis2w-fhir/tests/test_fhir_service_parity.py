@@ -245,7 +245,7 @@ async def test_generate_categories_across_majors(
         (resources / "categories" / "CodeSystem-d2-cat-O5P6e8yu1T6-cs.json").read_text(encoding="utf-8")
     )
     assert code_system["name"] == "D2CAT_O5P6e8yu1T6_CS"
-    assert code_system["title"] == "Sex"
+    assert code_system["title"] == "Sex (category)"
     assert [concept["code"] for concept in code_system["concept"]] == ["TNYQzTHdoxL", "apsOixVZlf1"]
     concept_map = json.loads(
         (resources / "concept-maps" / "ConceptMap-d2-cat-O5P6e8yu1T6-cm.json").read_text(encoding="utf-8")

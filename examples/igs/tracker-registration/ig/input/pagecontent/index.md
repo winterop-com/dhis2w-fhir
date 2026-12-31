@@ -12,15 +12,15 @@ This Implementation Guide is generated from DHIS2 metadata with `d2w fhir`.
 
 See the Artifacts page for the full list.
 
-### Cross-version analysis
+## Cross-version analysis
 
 {% include cross-version-analysis.xhtml %}
-### Dependencies
+## Dependencies
 
 {% include dependency-table.xhtml %}
-### Globals
+## Globals
 
 {% include globals-table.xhtml %}
-### IP statements
+## IP statements
 
 {% include ip-statements.xhtml %}

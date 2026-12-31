@@ -13,7 +13,7 @@
     }
   ],
   "name": "D2OS_oXR37f2wOb1_VS",
-  "title": "MNCH Infant HIV test",
+  "title": "MNCH Infant HIV test (value set)",
   "description": "DHIS2 option set MNCH Infant HIV test (oXR37f2wOb1). Concept codes are DHIS2 option UIDs.",
   "status": "draft",
   "experimental": true,

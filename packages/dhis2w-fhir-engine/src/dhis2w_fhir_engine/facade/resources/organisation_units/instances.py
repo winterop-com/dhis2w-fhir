@@ -11,6 +11,7 @@ from dhis2w_fhir_engine.facade.foundation.attribute_values import (
     attribute_value_identifiers,
 )
 from dhis2w_fhir_engine.facade.i18n import name_translations, translated_element
+from dhis2w_fhir_engine.facade.list_names import listed_as, repeated
 from dhis2w_fhir_engine.facade.names import (
     FHIR_ID_MAX_LENGTH,
     NamingSource,
@@ -38,7 +39,6 @@ from dhis2w_fhir_engine.r4.resources import (
     HumanName,
     Identifier,
     Location,
-    Meta,
     Organization,
     OrganizationContact,
     Reference,
@@ -123,8 +123,11 @@ def build_organisation_unit_instances(
     for organisation_unit in organisation_units:
         by_level[organisation_unit.level].append(organisation_unit)
     orphaned: list[str] = []
+    shared_names = repeated(flatten_whitespace(organisation_unit.name) for organisation_unit in organisation_units)
     for level in sorted(by_level):
         for organisation_unit in sorted(by_level[level], key=lambda item: (item.path, item.uid)):
+            shares_name = flatten_whitespace(organisation_unit.name) in shared_names
+            distinctions = (organisation_unit.uid,) if shares_name else ()
             organization = _build_organization(
                 organisation_unit,
                 urls,
@@ -135,6 +138,7 @@ def build_organisation_unit_instances(
                 extension_url,
                 resolved,
                 level_names,
+                distinctions,
             )
             location = build_location(
                 organisation_unit,
@@ -145,6 +149,7 @@ def build_organisation_unit_instances(
                 extension_url,
                 resolved,
                 level_names,
+                distinctions,
             )
             stem = resolved.stem_for(organisation_unit.uid)
             build.artifacts.append(_json_artifact(f"Organization-{stem}", organization))
@@ -178,6 +183,7 @@ def _build_organization(
     extension_url: str,
     stems: StemResolution,
     level_names: OrganisationUnitLevelNames,
+    distinctions: tuple[str, ...],
 ) -> Organization:
     """Build the Organization of one unit, noting units whose parent falls outside the selection.
 
@@ -196,7 +202,12 @@ def _build_organization(
         alias = [flatten_whitespace(organisation_unit.short_name)]
     return Organization(
         id=stems.stem_for(uid),
-        meta=Meta(profile=[urls.organization_profile]),
+        meta=listed_as(
+            flatten_whitespace(organisation_unit.name),
+            "Organization",
+            *distinctions,
+            profile=[urls.organization_profile],
+        ),
         extension=attribute_value_extensions(organisation_unit.attribute_values, attribute_codes, extension_url)
         or None,
         identifier=[

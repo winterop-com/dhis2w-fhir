@@ -56,6 +56,7 @@ from dhis2w_fhir_engine.facade.foundation.attribute_values import (
 )
 from dhis2w_fhir_engine.facade.foundation.original_spelling import original_spelling_extension_urls
 from dhis2w_fhir_engine.facade.i18n import name_translations, translated_element
+from dhis2w_fhir_engine.facade.list_names import told_apart
 from dhis2w_fhir_engine.facade.names import (
     FHIR_ID_MAX_LENGTH,
     StemSubject,
@@ -526,7 +527,7 @@ def _build_concept_map(
         url=systems.concept_map_url(identity.concept_map_id),
         identifier=Identifier(system=systems.identifier_system, value=option_set.uid),
         name=identity.concept_map_name,
-        title=flatten_whitespace(option_set.name),
+        title=told_apart(flatten_whitespace(option_set.name), "concept map"),
         title_element=translated_element(name_translations(option_set.translations, config.locales)),
         description=flatten_whitespace(
             f"DHIS2 option set {option_set.name} ({option_set.uid}). Every concept of "
@@ -632,7 +633,7 @@ def _build_pair(
         url=systems.value_set_url(identity.value_set_id),
         identifier=narrative.identifiers,
         name=identity.value_set_name,
-        title=narrative.title,
+        title=told_apart(narrative.title, "value set"),
         title_element=narrative.title_element,
         description=narrative.description,
         status=narrative.status,

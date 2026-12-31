@@ -155,7 +155,7 @@ this?* - and answers it for both DHIS2 identifiers at once. An option set maps o
   "url": "http://example.org/fhir/ConceptMap/d2-os-birth-type-cm",
   "identifier": { "system": "http://dhis2.org/fhir/id/option-set", "value": "Xa1b2c3d4e5" },
   "name": "D2OS_BirthType_CM",
-  "title": "Birth type",
+  "title": "Birth type (concept map)",
   "status": "draft",
   "experimental": true,
   "sourceCanonical": "http://example.org/fhir/ValueSet/d2-os-birth-type-vs",

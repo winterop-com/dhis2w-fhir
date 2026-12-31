@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "i7Oh2tlkToJ",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Fodaya MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-organization"
     ]

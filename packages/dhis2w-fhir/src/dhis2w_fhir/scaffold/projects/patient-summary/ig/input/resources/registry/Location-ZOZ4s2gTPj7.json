@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "ZOZ4s2gTPj7",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Serekolia MCHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-location"
     ]

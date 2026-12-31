@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "D7UVRRE9iUC",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Gbentu CHP (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-location"
     ]

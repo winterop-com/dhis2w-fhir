@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "BD9gU0GKlr2",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Makpele (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-location"
     ]

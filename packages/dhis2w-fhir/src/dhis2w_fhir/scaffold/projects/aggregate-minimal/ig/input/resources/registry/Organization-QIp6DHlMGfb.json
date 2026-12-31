@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "QIp6DHlMGfb",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Baptist Centre Kassirie (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-organization"
     ]

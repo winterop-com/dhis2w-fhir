@@ -3,7 +3,7 @@
   "status": "draft",
   "name": "D2OU_VS",
   "id": "d2-ou-vs",
-  "title": "DHIS2 organisation units",
+  "title": "DHIS2 organisation units (value set)",
   "description": "All DHIS2 organisation units in the generated selection.",
   "url": "http://localhost:8080/fhir/ValueSet/d2-ou-vs",
   "experimental": true,

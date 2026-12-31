@@ -2,6 +2,12 @@
   "resourceType": "Location",
   "id": "DfUfwjM9am5",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Malen (Location)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-location"
     ]

@@ -7,7 +7,7 @@
     "value": "OGmE3wUMEzu"
   },
   "name": "D2OS_OGmE3wUMEzu_CM",
-  "title": "MNCH Infant HIV Test Type",
+  "title": "MNCH Infant HIV Test Type (concept map)",
   "description": "DHIS2 option set MNCH Infant HIV Test Type (OGmE3wUMEzu). Every concept of D2OS_OGmE3wUMEzu_CS mapped to its DHIS2 option UID and, where the option carries one, its DHIS2 option code.",
   "status": "draft",
   "experimental": true,

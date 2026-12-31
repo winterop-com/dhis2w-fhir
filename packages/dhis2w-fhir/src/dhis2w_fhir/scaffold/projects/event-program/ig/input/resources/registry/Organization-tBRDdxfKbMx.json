@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "tBRDdxfKbMx",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Liya MCHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-organization"
     ]

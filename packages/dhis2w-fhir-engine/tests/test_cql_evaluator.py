@@ -3132,48 +3132,6 @@ class TestTypeExtentExpression:
         assert result == Decimal("9999999999999999999999999999.99999999")
 
 
-class TestWithWithoutClauses:
-    """Test with and without query clauses.
-
-    Note: These tests are skipped as they require FHIR retrieve context
-    which needs more complex setup. The with/without visitor methods
-    are implemented and ready to use.
-    """
-
-    @pytest.mark.skip(reason="Requires FHIR retrieve context")
-    def test_with_clause_basic(self) -> None:
-        """Test with clause joins data."""
-        pass
-
-    @pytest.mark.skip(reason="Requires FHIR retrieve context")
-    def test_without_clause_basic(self) -> None:
-        """Test without clause excludes matching data."""
-        pass
-
-
-class TestAggregateClause:
-    """Test aggregate query clause.
-
-    Note: These tests are skipped as aggregate clause requires
-    specific query syntax with FHIR retrieves.
-    """
-
-    @pytest.mark.skip(reason="Requires FHIR retrieve context for query syntax")
-    def test_aggregate_sum(self) -> None:
-        """Test aggregate clause for summing."""
-        pass
-
-    @pytest.mark.skip(reason="Requires FHIR retrieve context for query syntax")
-    def test_aggregate_product(self) -> None:
-        """Test aggregate clause for product."""
-        pass
-
-    @pytest.mark.skip(reason="Requires FHIR retrieve context for query syntax")
-    def test_aggregate_count(self) -> None:
-        """Test aggregate clause for counting."""
-        pass
-
-
 class TestInstanceSelector:
     """Test instance selector for creating typed instances."""
 

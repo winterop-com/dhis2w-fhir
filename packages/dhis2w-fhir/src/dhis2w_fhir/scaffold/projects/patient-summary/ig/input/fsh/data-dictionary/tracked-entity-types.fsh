@@ -13,7 +13,7 @@ Description: "DHIS2 tracked entity types the generated forms register an entity 
 
 ValueSet: D2TET_VS
 Id: d2-tet-vs
-Title: "DHIS2 tracked entity types"
+Title: "DHIS2 tracked entity types (value set)"
 Description: "DHIS2 tracked entity types the generated forms register an entity as. Concept codes are DHIS2 tracked entity type UIDs."
 * ^status = #draft
 * ^experimental = true

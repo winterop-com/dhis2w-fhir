@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict
 
+from dhis2w_fhir_engine.facade.list_names import told_apart
 from dhis2w_fhir_engine.facade.names import join_id_tokens, page_text, quote
 from dhis2w_fhir_engine.r4.resources import (
     DEFAULT_SUBJECT_RESOURCE_TYPE,
@@ -109,6 +110,16 @@ class TerminologyPairProfile(BaseModel):
     def title_literal(self) -> str:
         """The title as the page-facing FSH `Title:` literal, markup characters HTML-escaped."""
         return page_text(self.title)
+
+    @property
+    def value_set_title(self) -> str:
+        """The ValueSet's own title, so the pair is two entries in the guide's list and not one name twice."""
+        return told_apart(self.title, "value set")
+
+    @property
+    def value_set_title_literal(self) -> str:
+        """The ValueSet's title as the page-facing FSH `Title:` literal."""
+        return page_text(self.value_set_title)
 
     @property
     def description_literal(self) -> str:

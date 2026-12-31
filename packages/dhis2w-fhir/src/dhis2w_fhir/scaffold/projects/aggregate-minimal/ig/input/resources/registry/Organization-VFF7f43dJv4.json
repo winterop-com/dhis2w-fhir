@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "VFF7f43dJv4",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Tombo Wallah CHP (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/aggregate-minimal/StructureDefinition/d2-organization"
     ]

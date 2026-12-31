@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "pk7bUK5c1Uf",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Ya Kpukumu Krim (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/event-program/StructureDefinition/d2-organization"
     ]

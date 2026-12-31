@@ -2,6 +2,12 @@
   "resourceType": "Organization",
   "id": "Mr4au3jR9bt",
   "meta": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/instance-name",
+        "valueString": "Dembelia Sinkunia (Organization)"
+      }
+    ],
     "profile": [
       "http://example.org/fhir/examples/patient-summary/StructureDefinition/d2-organization"
     ]

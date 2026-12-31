@@ -13,7 +13,7 @@
     }
   ],
   "name": "D2OS_pC3N9N77UmT_VS",
-  "title": "Gender",
+  "title": "Gender (value set)",
   "description": "DHIS2 option set Gender (pC3N9N77UmT). Concept codes are DHIS2 option UIDs.",
   "status": "draft",
   "experimental": true,

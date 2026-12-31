@@ -7,7 +7,7 @@
     "value": "pC3N9N77UmT"
   },
   "name": "D2OS_pC3N9N77UmT_CM",
-  "title": "Gender",
+  "title": "Gender (concept map)",
   "description": "DHIS2 option set Gender (pC3N9N77UmT). Every concept of D2OS_pC3N9N77UmT_CS mapped to its DHIS2 option UID and, where the option carries one, its DHIS2 option code.",
   "status": "draft",
   "experimental": true,

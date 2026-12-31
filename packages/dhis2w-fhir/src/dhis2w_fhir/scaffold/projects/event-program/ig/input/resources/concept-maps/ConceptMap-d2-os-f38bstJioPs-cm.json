@@ -7,7 +7,7 @@
     "value": "f38bstJioPs"
   },
   "name": "D2OS_f38bstJioPs_CM",
-  "title": "MNCH Baby ARVs",
+  "title": "MNCH Baby ARVs (concept map)",
   "description": "DHIS2 option set MNCH Baby ARVs (f38bstJioPs). Every concept of D2OS_f38bstJioPs_CS mapped to its DHIS2 option UID and, where the option carries one, its DHIS2 option code.",
   "status": "draft",
   "experimental": true,

@@ -344,7 +344,7 @@ Description: "DHIS2 data elements captured by the generated questionnaires. Conc
 
 ValueSet: D2DE_VS
 Id: d2-de-vs
-Title: "DHIS2 data elements"
+Title: "DHIS2 data elements (value set)"
 Description: "DHIS2 data elements captured by the generated questionnaires. Concept codes are DHIS2 data element UIDs."
 * ^status = #draft
 * ^experimental = true

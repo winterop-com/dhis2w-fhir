@@ -89,10 +89,16 @@ def _level_extension(level: int) -> dict[str, Any]:
     }
 
 
+def _meta(listed: str, profile: str) -> dict[str, Any]:
+    """The `meta` of a registry resource: its profile, and the name the guide lists it under."""
+    extension = {"url": "http://hl7.org/fhir/StructureDefinition/instance-name", "valueString": listed}
+    return {"extension": [extension], "profile": [profile]}
+
+
 _EXPECTED_ROOT_LOCATION = {
     "resourceType": "Location",
     "id": "ImspTQPwCqd",
-    "meta": {"profile": ["http://example.org/fhir/StructureDefinition/d2-location"]},
+    "meta": _meta("Sierra Leone (Location)", "http://example.org/fhir/StructureDefinition/d2-location"),
     "identifier": [
         {"system": "http://dhis2.org/fhir/id/org-unit", "value": "ImspTQPwCqd"},
         {"system": "http://dhis2.org/fhir/id/org-unit-code", "value": "SL"},
@@ -107,7 +113,7 @@ _EXPECTED_ROOT_LOCATION = {
 _EXPECTED_DISTRICT_ORGANIZATION = {
     "resourceType": "Organization",
     "id": "O6uvpzGd5pu",
-    "meta": {"profile": ["http://example.org/fhir/StructureDefinition/d2-organization"]},
+    "meta": _meta("Bo (Organization)", "http://example.org/fhir/StructureDefinition/d2-organization"),
     "identifier": [
         {"system": "http://dhis2.org/fhir/id/org-unit", "value": "O6uvpzGd5pu"},
         {"system": "http://dhis2.org/fhir/id/org-unit-code", "value": "O6uvpzGd5pu"},
@@ -137,7 +143,7 @@ _EXPECTED_DISTRICT_ORGANIZATION = {
 _EXPECTED_DISTRICT_LOCATION = {
     "resourceType": "Location",
     "id": "O6uvpzGd5pu",
-    "meta": {"profile": ["http://example.org/fhir/StructureDefinition/d2-location"]},
+    "meta": _meta("Bo (Location)", "http://example.org/fhir/StructureDefinition/d2-location"),
     "identifier": [
         {"system": "http://dhis2.org/fhir/id/org-unit", "value": "O6uvpzGd5pu"},
         {"system": "http://dhis2.org/fhir/id/org-unit-code", "value": "O6uvpzGd5pu"},

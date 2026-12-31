@@ -660,6 +660,24 @@ namespaces are declared as NamingSystems by the `foundation` target (see
 [Generate the IG source](201-generate.md#know-the-eight-targets)), so a validator meeting one has a
 definition to resolve.
 
+### What each one is titled
+
+The IG publisher refuses a guide that lists two resources under one name, so the
+title says which resource of a DHIS2 object it is:
+
+| DHIS2 object | CodeSystem | ValueSet | ConceptMap |
+| --- | --- | --- | --- |
+| Option set `Sex` | `Sex` | `Sex (value set)` | `Sex (concept map)` |
+| Category `Sex` | `Sex (category)` | `Sex (category value set)` | `Sex (category concept map)` |
+| Category combo `Project` | `Project (category combo)` | `Project (category combo value set)` | `Project (category combo concept map)` |
+
+A translation on `_title` is the DHIS2 translation alone.
+
+An Organization and a Location have no `title`, and their `name` stays the DHIS2 name.
+What the guide lists them under is the `instance-name` extension of their `meta`:
+`Bo (Organization)` and `Bo (Location)`, with the DHIS2 id added where two units share
+a name.
+
 ### The two-group shape
 
 A map holds two groups, both sourced from the object's own CodeSystem: one onto the
@@ -672,7 +690,7 @@ DHIS2 UID namespace, one onto the DHIS2 code namespace. An option set:
   "url": "http://example.org/fhir/ConceptMap/d2-os-birth-type-cm",
   "identifier": { "system": "http://dhis2.org/fhir/id/option-set", "value": "Xa1b2c3d4e5" },
   "name": "D2OS_BirthType_CM",
-  "title": "Birth type",
+  "title": "Birth type (concept map)",
   "status": "draft",
   "experimental": true,
   "sourceCanonical": "http://example.org/fhir/ValueSet/d2-os-birth-type-vs",
@@ -712,7 +730,7 @@ And a category, the same shape over the category-option namespaces:
   "url": "http://example.org/fhir/ConceptMap/d2-cat-sex-cm",
   "identifier": { "system": "http://dhis2.org/fhir/id/category", "value": "O5P6e8yu1T6" },
   "name": "D2CAT_Sex_CM",
-  "title": "Sex",
+  "title": "Sex (category concept map)",
   "status": "draft",
   "experimental": true,
   "sourceCanonical": "http://example.org/fhir/ValueSet/d2-cat-sex-vs",
