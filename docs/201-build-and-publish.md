@@ -27,13 +27,15 @@ terminology server (or a plan for offline, below).
 Both tools live in the scaffolded Docker image, so neither SUSHI, the IG
 publisher, nor Java is installed on your machine. Build it once, and make the
 shared package-cache volume writable by the publisher's non-root user while you
-are there - a freshly created volume is root-owned:
+are there - a freshly created volume is root-owned, and that user is whoever owns
+`ig/`, or the image's own `publisher` where Docker Desktop reports root:
 
 ```bash
 docker build -t fhir-ig .
 
-docker run --rm -u root -v fhir-ig-cache:/home/publisher/.fhir --entrypoint sh fhir-ig \
-    -c "mkdir -p /home/publisher/.fhir/packages && chown -R 1001:1001 /home/publisher/.fhir"
+docker run --rm -u root -v $(pwd)/ig:/mnt/ig:ro -v fhir-ig-cache:/home/publisher/.fhir --entrypoint sh fhir-ig -c '
+    uid=$(stat -c %u /mnt/ig); if getent passwd "$uid" >/dev/null; then uid=$(id -u publisher); fi
+    mkdir -p /home/publisher/.fhir/packages && chown -R "$uid" /home/publisher/.fhir'
 ```
 
 Then there are two ways to run the toolchain over `ig/` - SUSHI alone as a fast

@@ -319,11 +319,14 @@ $ docker build -t fhir-ig .
 
 The publisher caches downloaded FHIR packages in a named docker volume, and a
 freshly created volume is root-owned - the publisher runs as a non-root user and
-cannot write to it. Chown it once, before the first build:
+cannot write to it. That user is whoever owns `ig/`, or the image's own
+`publisher` user where Docker Desktop reports the directory as root's. Chown the
+volume to it once, before the first build:
 
 ```console
-$ docker run --rm -u root -v fhir-ig-cache:/home/publisher/.fhir --entrypoint sh fhir-ig \
-    -c "mkdir -p /home/publisher/.fhir/packages && chown -R 1001:1001 /home/publisher/.fhir"
+$ docker run --rm -u root -v $(pwd)/ig:/mnt/ig:ro -v fhir-ig-cache:/home/publisher/.fhir --entrypoint sh fhir-ig -c '
+    uid=$(stat -c %u /mnt/ig); if getent passwd "$uid" >/dev/null; then uid=$(id -u publisher); fi
+    mkdir -p /home/publisher/.fhir/packages && chown -R "$uid" /home/publisher/.fhir'
 ```
 
 Now run the publisher over `ig/`. It compiles the FSH with its own SUSHI on the

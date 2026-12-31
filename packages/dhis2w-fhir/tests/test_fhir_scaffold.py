@@ -508,8 +508,25 @@ def test_makefile_mounts_the_package_cache_volume() -> None:
     assert "sushi: cache-init" in makefile
     assert "build: cache-init" in makefile
     assert "build-bind: cache-init" in makefile
-    assert "chown -R 1001:1001 /home/publisher/.fhir" in makefile
+    assert 'chown -R "$$uid" /home/publisher/.fhir' in makefile
     assert "CACHE_VOLUME := fhir-ig-cache" in makefile
+
+
+def test_makefile_reads_the_publisher_user_from_the_project_and_the_image() -> None:
+    """No user ID is written down: the image's own one moves when it is rebuilt, and the host's differs by machine.
+
+    `build` mounts the guide beside the image's working directory, so it names the guide to the
+    entrypoint; without that the publisher runs as the image's own user and cannot replace what
+    SUSHI wrote as the project's owner.
+    """
+    makefile = _by_path()["Makefile"]
+    assert not re.search(r"chown[^\n]*\b\d{3,}\b", makefile)
+    assert "PUBLISHER_UID := uid=$$(stat -c %u /mnt/ig)" in makefile
+    cache_init = makefile.split("\ncache-init:")[1].split("\n\n")[0]
+    assert "$(PUBLISHER_UID);" in cache_init
+    assert "-v $$(pwd)/$(IG_DIR):/mnt/ig:ro" in cache_init
+    build = makefile.split("\nbuild: cache-init")[1].split("\n.PHONY")[0]
+    assert "-e MAP_NODE_UID=/mnt/ig -v $$(pwd)/$(IG_DIR):/mnt/ig" in build
 
 
 def test_makefile_refuses_the_build_before_the_publisher_runs() -> None:

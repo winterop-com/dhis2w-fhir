@@ -45,6 +45,12 @@ HEAP_SOURCE = $(if $(strip $(JAVA_HEAP)),set by JAVA_HEAP,docker memory $(wordli
 D2W ?= uv run d2w
 # Named volume for the FHIR package cache - the bulk of a cold build's wall clock.
 CACHE_VOLUME := fhir-ig-cache
+# Shell that leaves the publisher's user ID in `uid`. The image's entrypoint runs everything as
+# whoever owns the project directory, and as its own `publisher` user where that ID already belongs
+# to somebody in the image - root, which is what Docker Desktop reports for a mounted directory. The
+# package cache has to belong to the same user, and the image's own ID is read from the image rather
+# than written here, because it moves when the image is rebuilt.
+PUBLISHER_UID := uid=$$(stat -c %u /mnt/ig); if getent passwd "$$uid" >/dev/null; then uid=$$(id -u publisher); fi
 # Where `build` runs the publisher: a directory on the container's own filesystem rather than the
 # mounted project. See the comment on that target for why.
 BUILD_WORKDIR := /home/publisher/work
@@ -208,7 +214,8 @@ check:  ## Scan the artifacts on disk for what aborts the IG publisher (offline,
 	fi
 
 cache-init:  ## Ensure the shared package-cache volume is writable by the publisher user
-	docker run --rm -u root -v $(CACHE_VOLUME):/home/publisher/.fhir --entrypoint sh $(DOCKER_IMAGE) -c "mkdir -p /home/publisher/.fhir/packages && chown -R 1001:1001 /home/publisher/.fhir"
+	docker run --rm -u root -v $$(pwd)/$(IG_DIR):/mnt/ig:ro -v $(CACHE_VOLUME):/home/publisher/.fhir --entrypoint sh $(DOCKER_IMAGE) -c \
+		'$(PUBLISHER_UID); mkdir -p /home/publisher/.fhir/packages && chown -R "$$uid" /home/publisher/.fhir'
 
 sushi: cache-init  ## Compile FSH to FHIR resources
 # SUSHI writes $(IG_DIR)/fsh-generated as it goes and keeps whatever it had written when it stopped
@@ -240,6 +247,9 @@ build: cache-init  ## Run the full IG publisher
 # in, built there, and the results streamed back - two bulk copies instead of one file at a time.
 # Linux mounts a host directory directly and pays none of that; the recipe is the same either way
 # because a project that builds one way on one machine should build the same way on the other.
+# The project is mounted beside the image's working directory rather than over it, so MAP_NODE_UID
+# names it to the entrypoint, which otherwise reads the owner of the working directory and runs the
+# publisher as a user who cannot replace what SUSHI wrote.
 # The heap is stated up front because it is sized to this machine rather than written in this file,
 # and a number nobody can see is a number nobody can question. The peak the container actually
 # reached and its cgroup's out-of-memory count are read from inside before it exits - `--rm` takes
@@ -249,7 +259,7 @@ build: cache-init  ## Run the full IG publisher
 # reads back, and the status comes out in a file because the pipe would otherwise swallow it.
 	@printf 'publisher heap %s, %s\n' '$(PUBLISHER_HEAP)' '$(HEAP_SOURCE)'
 	@run=$$(mktemp -d "$${TMPDIR:-/tmp}/publisher-build.XXXXXX") || exit 1; \
-	{ docker run --rm -v $$(pwd)/$(IG_DIR):/mnt/ig -v $(CACHE_VOLUME):/home/publisher/.fhir \
+	{ docker run --rm -e MAP_NODE_UID=/mnt/ig -v $$(pwd)/$(IG_DIR):/mnt/ig -v $(CACHE_VOLUME):/home/publisher/.fhir \
 		$(DOCKER_IMAGE) bash -c 'set -e; \
 			rm -rf $(BUILD_WORKDIR); mkdir -p $(BUILD_WORKDIR); \
 			tar -C /mnt/ig --exclude=./output --exclude=./temp --exclude=./template -cf - . \
