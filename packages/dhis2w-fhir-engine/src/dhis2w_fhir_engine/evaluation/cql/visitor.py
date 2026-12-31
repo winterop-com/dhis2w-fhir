@@ -1385,13 +1385,12 @@ class CQLEvaluatorVisitor(cqlVisitor):
         elif return_clause:
             results = self._apply_return_clause(results, return_clause)
         else:
-            # No return clause - auto-unwrap single-source queries
-            # For single-source queries, return the items directly, not alias wrappers
-            if source_clause:
-                num_sources = len(_rule_contexts(source_clause.aliasedQuerySource()))
-                if num_sources == 1 and results and isinstance(results[0], dict) and len(results[0]) == 1:
-                    key = next(iter(results[0].keys()))
-                    results = [row[key] for row in results]
+            # Without a return clause a query over one source answers with that source's own items. What
+            # `let` binds is there for the query to use, and is no part of the answer.
+            sources = _rule_contexts(source_clause.aliasedQuerySource())
+            if len(sources) == 1:
+                alias = self._get_identifier_text(sources[0].alias().identifier())
+                results = [row[alias] for row in results]
 
         # Apply sort clause
         sort_clause = ctx.sortClause()
