@@ -40,7 +40,7 @@ The four guides that teach what these names do are
 - Resolve a code against a ValueSet, or ask which codes a ValueSet holds, with no server running
   (`InMemoryTerminologyService`, `ValidateCodeRequest`, `MemberOfRequest`, `SubsumesRequest`,
   `ValueSet`, `Coding`, `CodeableConcept`) - or against a real terminology server
-  (`FHIRTerminologyService`).
+  (`FHIRTerminologyService`). A question nothing could answer raises `TerminologyServiceError`.
 - Build or read an R4 resource as a typed, closed model, and hand it straight to an evaluator
   (`Patient`, `Bundle`, `QuestionnaireResponse`, `Composition`, `Observation`, `Extension`,
   `Reference`, `CodeableConcept`, `Coding`, and the rest of `dhis2w_fhir_engine.r4.resources`).

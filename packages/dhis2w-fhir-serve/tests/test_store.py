@@ -311,11 +311,11 @@ def test_concept_maps_are_parsed_into_models_at_load() -> None:
 
 
 def test_a_concept_map_this_server_cannot_read_is_left_out(caplog: pytest.LogCaptureFixture) -> None:
-    """An IG is free to hand-write elements no model here names; that map is skipped and named in the log."""
+    """A hand-written map that is no valid ConceptMap is skipped and named in the log."""
     store = ResourceStore(
         entries=(
             _concept_map_entry("readable", {"resourceType": "ConceptMap", "id": "readable"}),
-            _concept_map_entry("foreign", {"resourceType": "ConceptMap", "id": "foreign", "unmapped": {}}),
+            _concept_map_entry("foreign", {"resourceType": "ConceptMap", "id": "foreign", "group": "not a list"}),
         )
     )
 

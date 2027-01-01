@@ -470,3 +470,175 @@ def test_a_name_that_merely_continues_is_no_choice_element() -> None:
     for expression in ("status", "response", "value"):
         assert evaluator.evaluate(expression, document) == []
     assert unwrap_primitives(evaluator.evaluate("value", {"valueString": "a"})) == ["a"]
+
+
+def _slices_by(discriminator: dict[str, str], **slice_stated: Any) -> ProfileRegistry:
+    """A registry with one profile whose closed `identifier` slice `nat` is required."""
+    registry = ProfileRegistry()
+    registry.add(
+        _definition(
+            CHILD,
+            "Patient",
+            _element(
+                "Patient.identifier",
+                "Identifier",
+                high="*",
+                slicing={"discriminator": [discriminator], "rules": "closed"},
+            ),
+            _element("Patient.identifier:nat", "Identifier", low=1, base="*", **slice_stated),
+        )
+    )
+    return registry
+
+
+@pytest.mark.parametrize(
+    "discriminator",
+    [
+        {"type": "profile", "path": "$this"},
+        {"type": "value", "path": "assigner.resolve().name"},
+        {"type": "value", "path": "extension('http://example.org/kind').value"},
+        {"type": "value", "path": "use"},
+    ],
+)
+def test_a_slice_that_cannot_be_told_apart_is_no_violation(discriminator: dict[str, str]) -> None:
+    """Neither the closed slicing nor the slice's minimum is held against a value that may be in the slice."""
+    registry = _slices_by(discriminator)
+    report = registry.check({"resourceType": "Patient", "identifier": [{"use": "usual"}]}, CHILD)
+    assert report.conforms
+    assert any("Patient.identifier:nat could not be told apart" in line for line in report.unchecked)
+    assert [issue.kind for issue in registry.check({"resourceType": "Patient"}, CHILD).issues] == ["cardinality"]
+
+
+def test_a_type_profile_that_cannot_be_used_is_left_undecided(registry: ProfileRegistry) -> None:
+    """An extension loaded without a snapshot is unchecked, like one that is not loaded at all."""
+    registry.add({key: value for key, value in VILLAGE_EXTENSION.items() if key != "snapshot"})
+    report = registry.check(VALID, CHILD)
+    assert report.conforms
+    assert "slice Patient.extension:village could not be told apart" in report.unchecked
+
+
+@pytest.mark.parametrize("name", ["John Smith", 5, True, ["John"]])
+def test_a_complex_type_is_an_object(registry: ProfileRegistry, name: Any) -> None:
+    """A string or a number where a HumanName belongs is a violation at that place."""
+    issues = registry.check({**VALID, "name": [name]}, CHILD).issues
+    assert [(issue.path, issue.kind) for issue in issues] == [("Patient.name[0]", "type")]
+
+
+def test_a_primitive_is_judged_when_the_snapshot_looks_inside_it(registry: ProfileRegistry) -> None:
+    """A profile that describes `birthDate.extension` still holds `birthDate` to its format."""
+    inside = [
+        _element("Patient.birthDate.extension", "Extension", high="*"),
+        _element("Patient.birthDate.value", "http://hl7.org/fhirpath/System.Date"),
+    ]
+    elements = CHILD_PROFILE["snapshot"]["element"]
+    registry.add({**CHILD_PROFILE, "snapshot": {"element": [*elements, *inside]}})
+    assert registry.check(VALID, CHILD).conforms
+    for value in ("yesterday", 19990101):
+        assert [issue.path for issue in registry.check({**VALID, "birthDate": value}, CHILD).issues] == [
+            "Patient.birthDate"
+        ]
+
+
+def test_rules_follow_a_content_reference() -> None:
+    """An item inside an item is held to what the definition says of every item."""
+    registry = ProfileRegistry()
+    registry.add(
+        _definition(
+            WEIGHT,
+            "Questionnaire",
+            _element(
+                "Questionnaire.item",
+                "BackboneElement",
+                high="*",
+                constraint=[_invariant("que-x", "text.exists() or linkId.exists()")],
+            ),
+            _element("Questionnaire.item.linkId", "string"),
+            _element("Questionnaire.item.text", "string"),
+            _element("Questionnaire.item.item", high="*", contentReference="#Questionnaire.item"),
+        )
+    )
+    nested: dict[str, Any] = {"linkId": "1", "item": [{"text": "a", "item": [{"item": [{"linkId": "2"}]}]}]}
+    report = registry.check({"resourceType": "Questionnaire", "item": [nested]}, WEIGHT)
+    assert [issue.path for issue in report.issues] == ["Questionnaire.item[0].item[0].item[0]"]
+
+
+REFERENCE_RULE = (
+    "reference.startsWith('#').not() or "
+    "(reference.substring(1).trace('url') in %rootResource.contained.id.trace('ids'))"
+)
+
+
+@pytest.mark.parametrize(("contained", "conforms"), [("org", True), ("other", False)])
+def test_a_resource_in_a_bundle_is_its_own_root(contained: str, conforms: bool) -> None:
+    """A local reference is looked for in the entry's resource, and not in the Bundle around it."""
+    registry = ProfileRegistry()
+    registry.add(
+        _definition(
+            f"{BASE}/Bundle",
+            "Bundle",
+            _element("Bundle.entry", "BackboneElement", high="*"),
+            _element("Bundle.entry.resource", "Resource"),
+        )
+    )
+    registry.add(
+        _definition(
+            f"{BASE}/Patient",
+            "Patient",
+            _element("Patient.contained", "Resource", high="*"),
+            _element("Patient.managingOrganization", "Reference", constraint=[_invariant("ref-1", REFERENCE_RULE)]),
+        )
+    )
+    registry.add(_definition(f"{BASE}/Organization", "Organization", _element("Organization.id", "id")))
+    registry.add(
+        _definition(f"{BASE}/Reference", "Reference", _element("Reference.reference", "string"), kind="complex-type")
+    )
+    patient = {
+        "resourceType": "Patient",
+        "contained": [{"resourceType": "Organization", "id": contained}],
+        "managingOrganization": {"reference": "#org"},
+    }
+    bundle = {"resourceType": "Bundle", "entry": [{"resource": patient}]}
+    assert registry.check(bundle, f"{BASE}/Bundle").conforms is conforms
+
+
+def test_a_coding_states_its_own_system(registry: ProfileRegistry) -> None:
+    """A bare code takes its system from the binding, and a Coding without one is in no value set."""
+    gender = _element("Patient.gender", "Coding", low=1, binding={"strength": "required", "valueSet": SEXES})
+    elements = [gender if held["id"] == "Patient.gender" else held for held in CHILD_PROFILE["snapshot"]["element"]]
+    registry.add({**CHILD_PROFILE, "snapshot": {"element": elements}})
+    for coding, conforms in (({"system": "http://example.org/sex", "code": "male"}, True), ({"code": "male"}, False)):
+        assert registry.check({**VALID, "gender": coding}, CHILD).conforms is conforms
+
+
+class _BrokenTerminology:
+    """A terminology provider whose server is down."""
+
+    def member_of(self, valueset_url: str, code: str, system: str) -> bool:
+        """Fail as a client does when nothing answers."""
+        raise ConnectionError("no answer")
+
+    def subsumes(self, system: str, code_a: str, code_b: str) -> dict[str, Any]:
+        """Fail as a client does when nothing answers."""
+        raise ConnectionError("no answer")
+
+
+def test_a_terminology_server_that_fails_decides_nothing() -> None:
+    """The binding is unchecked, and the document is not blamed."""
+    registry = ProfileRegistry()
+    binding = {"strength": "required", "valueSet": SEXES}
+    registry.add(_definition(CHILD, "Patient", _element("Patient.maritalStatus", "Coding", binding=binding)))
+    document = {"resourceType": "Patient", "maritalStatus": {"system": "http://example.org/sex", "code": "male"}}
+    report = registry.check(document, CHILD, EvaluationContext(terminology_provider=_BrokenTerminology()))
+    assert report.conforms
+    assert f"value set {SEXES} could not be decided" in report.unchecked
+
+
+def test_a_document_with_a_padded_list_is_read() -> None:
+    """R4 writes null for a given name that has only an extension, and its place in the list is kept."""
+    absent = {"extension": [{"url": f"{BASE}/data-absent-reason", "valueCode": "masked"}]}
+    document = {"resourceType": "Patient", "name": [{"given": [None, "B"], "_given": [absent, None]}]}
+    patient = Patient.read_document(document)
+    assert patient.name is not None
+    assert patient.name[0].given == [None, "B"]
+    evaluate = FHIRPathEvaluator().evaluate
+    assert unwrap_primitives(evaluate("name.given.where($this.exists())", patient))[-1:] == ["B"]

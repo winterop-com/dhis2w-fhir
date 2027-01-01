@@ -8,6 +8,7 @@ from dhis2w_fhir_engine.r4.terminology import (
     InMemoryTerminologyService,
     MemberOfRequest,
     SubsumesRequest,
+    TerminologyServiceError,
     ValidateCodeRequest,
     ValueSet,
     ValueSetCompose,
@@ -130,9 +131,50 @@ class TestValidateCode:
             url="http://nonexistent/ValueSet",
             code="some-code",
         )
-        result = service.validate_code(request)
-        assert result.result is False
-        assert result.message == "Value set not found"
+        with pytest.raises(TerminologyServiceError, match="http://nonexistent/ValueSet is not loaded"):
+            service.validate_code(request)
+
+
+class TestComposition:
+    """Test value sets that are put together from a system, other sets and exclusions."""
+
+    SYSTEM = "http://example.org/colours"
+
+    def _service(self, *systems: str, **compose: Any) -> InMemoryTerminologyService:
+        """A service holding one value set, and a complete code system under each url given."""
+        service = InMemoryTerminologyService()
+        service.add_value_set_from_json({"resourceType": "ValueSet", "url": "urn:set", "compose": compose})
+        for url in systems:
+            concepts = [{"code": "red", "concept": [{"code": "pink"}]}, {"code": "blue"}]
+            service.add_code_system(
+                {"resourceType": "CodeSystem", "url": url, "content": "complete", "concept": concepts}
+            )
+        return service
+
+    def _member(self, service: InMemoryTerminologyService, code: str) -> bool:
+        """Whether one colour is in the value set."""
+        return service.member_of(MemberOfRequest(code=code, system=self.SYSTEM, valueSetUrl="urn:set")).result
+
+    def test_a_whole_system_holds_every_code_it_defines(self) -> None:
+        service = self._service(self.SYSTEM, include=[{"system": self.SYSTEM}])
+        assert [self._member(service, code) for code in ("red", "pink", "green")] == [True, True, False]
+
+    def test_an_excluded_code_is_not_a_member(self) -> None:
+        listed = [{"code": "red"}, {"code": "blue"}]
+        service = self._service(
+            include=[{"system": self.SYSTEM, "concept": listed}],
+            exclude=[{"system": self.SYSTEM, "concept": [{"code": "blue"}]}],
+        )
+        assert [self._member(service, code) for code in ("red", "blue")] == [True, False]
+
+    def test_what_is_not_loaded_is_undecided(self) -> None:
+        service = self._service(include=[{"system": self.SYSTEM}])
+        with pytest.raises(TerminologyServiceError, match="not loaded"):
+            self._member(service, "red")
+
+    def test_only_a_code_system_with_a_url_is_added(self) -> None:
+        with pytest.raises(ValueError, match="CodeSystem with a url"):
+            InMemoryTerminologyService().add_code_system({"resourceType": "ValueSet", "url": "urn:x"})
 
 
 class TestMemberOf:
@@ -162,8 +204,8 @@ class TestMemberOf:
             system="http://hl7.org/fhir/observation-status",
             valueSetUrl="http://nonexistent/ValueSet",
         )
-        result = service.member_of(request)
-        assert result.result is False
+        with pytest.raises(TerminologyServiceError):
+            service.member_of(request)
 
 
 class TestSubsumes:

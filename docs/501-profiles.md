@@ -56,12 +56,15 @@ that are extensible or weaker.
 ### What could not be decided
 
 `report.unchecked` names what the check had to leave open: a value set or a type that
-is not loaded, a value set defined by a filter, an invariant with no answer. These do
+is not loaded, a value set defined by a filter, an invariant with no answer, a slice the
+document's own content cannot tell apart, such as one chosen by profile. These do
 not count against the document, so read them beside `conforms`. A context with a
-`terminology_provider` is asked about the value sets the registry cannot decide.
+`terminology_provider` is asked about the value sets the registry cannot decide, and a
+provider that fails leaves them undecided.
 
 A profile that is not loaded at all is no undecided rule. It raises a `FHIRPathError`,
-as does one published without a snapshot.
+as does one published without a snapshot. A profile that an element of the checked one
+refers to is reported as unchecked instead.
 
 ## From FHIRPath
 

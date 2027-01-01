@@ -71,6 +71,7 @@ a receipt into DHIS2 data values, events, and enrollments is a later phase.
 from __future__ import annotations
 
 import json
+from math import isfinite
 from typing import Any, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError
@@ -406,11 +407,19 @@ def _reported_period(response: QuestionnaireResponse, naming: CaptureNaming) -> 
     return (iso_extensions[0].valueString or None) if iso_extensions else None
 
 
+def _finite_number(text: str) -> float:
+    """One JSON number as a float, refusing `NaN`, `Infinity` and a number too large to hold."""
+    number = float(text)
+    if not isfinite(number):
+        raise ValueError(f"{text} is not a finite number")
+    return number
+
+
 def _read_body(raw_body: bytes) -> dict[str, Any]:
     """Phase 0a: the request body as a JSON object, or a 400 naming why it could not be read."""
     try:
-        parsed: Any = json.loads(raw_body)
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        parsed: Any = json.loads(raw_body, parse_float=_finite_number, parse_constant=_finite_number)
+    except (ValueError, RecursionError) as error:
         raise _refusal(400, "structure", None, f"the request body is not valid JSON ({error})") from error
     if not isinstance(parsed, dict):
         raise _refusal(400, "structure", None, "the request body is not a JSON object holding a FHIR resource")
@@ -1415,6 +1424,14 @@ class _ItemValidator(BaseModel):
             return
         self._answered.add(link_id)
         self._answers(question, item.answer or [])
+        if any(answer.item for answer in item.answer or []):
+            self._issues.append(
+                _error(
+                    "structure",
+                    _item_expression(link_id),
+                    f"an answer to `{link_id}` holds items of its own, and no question of this form has any",
+                )
+            )
 
     def _answers(self, question: CaptureQuestion, answers: list[QuestionnaireResponseAnswer]) -> None:
         """Check the answers to one question: how many there may be, and what each one carries."""

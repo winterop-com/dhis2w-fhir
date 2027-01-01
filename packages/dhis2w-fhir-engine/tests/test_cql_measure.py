@@ -1300,3 +1300,50 @@ define "Stratifier Limit": Limit
 
         assert evaluator.evaluate_population(cohort).groups[0].measure_score == 0.0
         assert evaluator.evaluate_population(cohort, parameters={"Limit": 10}).groups[0].measure_score == 1.0
+
+
+class TestStrataAndSources:
+    """A stratifier may answer a structure, and a data source given for one evaluation serves that one."""
+
+    def test_a_structured_stratifier_groups_equal_values(self) -> None:
+        """Two people with the same marital status share a stratum, whatever order its keys are in."""
+        evaluator = MeasureEvaluator()
+        evaluator.load_measure(
+            """
+library Strata version '1.0'
+using FHIR version '4.0.1'
+context Patient
+define "Initial Population": true
+define "Stratifier Marital": Patient.maritalStatus
+define "Stratifier Names": Patient.name
+"""
+        )
+        married, single = {"text": "Married", "id": "m"}, {"text": "Single", "id": "s"}
+        cohort = [
+            {**create_patient("p1", 30), "maritalStatus": married, "name": [{"family": "A"}]},
+            {**create_patient("p2", 30), "maritalStatus": dict(reversed(married.items())), "name": [{"family": "A"}]},
+            {**create_patient("p3", 30), "maritalStatus": single, "name": [{"family": "B"}]},
+        ]
+        strata = evaluator.evaluate_population(cohort).groups[0].stratifiers
+        for name in ("Stratifier Marital", "Stratifier Names"):
+            assert [stratum.populations["initial-population"].count for stratum in strata[name]] == [2, 1]
+
+    def test_a_data_source_serves_the_evaluation_it_was_given_for(self) -> None:
+        """The next evaluation reads the evaluator's own source again."""
+        full = InMemoryDataSource()
+        full.add_resource(create_condition("p1", "44054006"))
+        evaluator = MeasureEvaluator(data_source=InMemoryDataSource())
+        evaluator.load_measure(
+            """
+library Sources version '1.0'
+using FHIR version '4.0.1'
+context Patient
+define "Initial Population": exists [Condition]
+"""
+        )
+        patient = create_patient("p1", 30)
+        answers = [
+            evaluator.evaluate_patient(patient, data_source=source).populations_for("default")["initial-population"]
+            for source in (None, full, None)
+        ]
+        assert answers == [False, True, False]

@@ -369,7 +369,7 @@ class FacadeClient:
         """The facade's `/metadata` - its only contract, read once and held unless `refresh` asks again."""
         if self._capability is None or refresh:
             answered = await self._request("GET", "/metadata")
-            self._capability = CapabilityStatement.model_validate(answered.json())
+            self._capability = CapabilityStatement.read_document(answered.json())
         return self._capability
 
     async def read(self, resource_type: str, resource_id: str) -> JsonResource:

@@ -464,9 +464,15 @@ class CaptureIndexCache(BaseModel):
         cached = self._indexes.get(canonical)
         if cached is not None:
             return cached
-        entry = store.by_canonical(canonical)
+        url, _, version = canonical.partition("|")
+        entry = store.by_canonical(url)
         if entry is None:
-            raise UnreadableQuestionnaireError(f"no Questionnaire with canonical `{canonical}` is served here")
+            raise UnreadableQuestionnaireError(f"no Questionnaire with canonical `{url}` is served here")
+        served = entry.body.get("version")
+        if version and served and version != served:
+            raise UnreadableQuestionnaireError(
+                f"`{url}` is served here at version {served}, and the response answers version {version}"
+            )
         if entry.resource_type != QUESTIONNAIRE_RESOURCE_TYPE:
             raise UnreadableQuestionnaireError(
                 f"`{canonical}` is served here as a {entry.resource_type}, not a Questionnaire"
@@ -487,7 +493,7 @@ def build_capture_index(
 ) -> CaptureIndex:
     """Flatten one compiled Questionnaire into its capture index, resolving every terminology binding."""
     try:
-        questionnaire = Questionnaire.model_validate(questionnaire_body)
+        questionnaire = Questionnaire.read_document(questionnaire_body)
     except ValidationError as error:
         raise UnreadableQuestionnaireError(f"the served Questionnaire could not be read ({error})") from error
     canonical = questionnaire.url
@@ -743,7 +749,7 @@ def _code_system(canonical: str | None, store: ResourceStore) -> CodeSystem | No
     if entry is None:
         return None
     try:
-        return CodeSystem.model_validate(entry.body)
+        return CodeSystem.read_document(entry.body)
     except ValidationError:
         return None
 
@@ -944,7 +950,7 @@ def _facts_for_system(
     entry = store.by_canonical(system)
     if entry is not None and entry.resource_type == _CODE_SYSTEM_RESOURCE_TYPE:
         try:
-            code_system = CodeSystem.model_validate(entry.body)
+            code_system = CodeSystem.read_document(entry.body)
         except ValidationError:
             code_system = None
         for concept in (code_system.concept if code_system is not None else None) or []:
@@ -1051,7 +1057,7 @@ def _value_set_system(canonical: str | None, store: ResourceStore) -> str | None
     if entry is None:
         return None
     try:
-        value_set = ValueSet.model_validate(entry.body)
+        value_set = ValueSet.read_document(entry.body)
     except ValidationError:
         return None
     for include in (value_set.compose.include if value_set.compose else None) or []:

@@ -270,7 +270,7 @@ class SpoolCursor(BaseModel):
             decoded = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode("ascii")
         except (binascii.Error, UnicodeDecodeError, ValueError) as error:
             raise BadSearchError(_UNREADABLE_CURSOR) from error
-        match = _CURSOR_PATTERN.match(decoded)
+        match = _CURSOR_PATTERN.fullmatch(decoded)
         if match is None:
             raise BadSearchError(_UNREADABLE_CURSOR)
         counted = match.group(2)

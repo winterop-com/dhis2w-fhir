@@ -20,8 +20,10 @@ against, which names no organisation unit, so reading it would serve one place t
 
 from __future__ import annotations
 
+import gzip
 import json
 import tarfile
+import zlib
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -180,7 +182,7 @@ def _archive_documents(package: Path) -> list[RegistryDocument]:
                 document = _document(_parse_json(handle.read().decode("utf-8"), source), source)
                 if document is not None:
                     documents.append(document)
-    except tarfile.TarError as error:
+    except (tarfile.TarError, EOFError, UnicodeDecodeError, gzip.BadGzipFile, zlib.error) as error:
         raise RegistryMissingError(f"{package}: not a readable package archive ({error})") from error
     return documents
 

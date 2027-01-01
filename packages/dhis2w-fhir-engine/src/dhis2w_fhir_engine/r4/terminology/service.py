@@ -7,6 +7,7 @@ for validating codes against value sets and performing terminology operations.
 import contextlib
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 import httpx2
 
 from ...ingest import ResourceInput, as_resource_dict
+from .membership import in_document
 from .models import (
     MemberOfRequest,
     MemberOfResponse,
@@ -23,6 +25,10 @@ from .models import (
     ValidateCodeResponse,
     ValueSet,
 )
+
+
+class TerminologyServiceError(Exception):
+    """A terminology question that got no answer, which is a different thing from the answer no."""
 
 
 class TerminologyService(ABC):
@@ -91,7 +97,7 @@ class InMemoryTerminologyService(TerminologyService):
 
     def __init__(self) -> None:
         self._value_sets: dict[str, ValueSet] = {}
-        self._code_systems: dict[str, dict[str, dict[str, Any]]] = {}  # url -> code -> concept
+        self._documents: dict[str, dict[str, Any]] = {}
 
     def add_value_set(self, value_set: ValueSet) -> None:
         """Add a value set to the service.
@@ -100,10 +106,26 @@ class InMemoryTerminologyService(TerminologyService):
             value_set: ValueSet to add
         """
         if value_set.url:
+            document = value_set.model_dump(exclude_none=True)
             self._value_sets[value_set.url] = value_set
+            self._documents[value_set.url] = document
             # If version provided, also index by url|version
             if value_set.version:
                 self._value_sets[f"{value_set.url}|{value_set.version}"] = value_set
+                self._documents[f"{value_set.url}|{value_set.version}"] = document
+
+    def add_code_system(self, code_system: ResourceInput) -> None:
+        """Add a CodeSystem, which is what a value set that includes the whole system is answered from.
+
+        Args:
+            code_system: CodeSystem as a dictionary or a model
+        """
+        document = as_resource_dict(code_system) or {}
+        if document.get("resourceType") != "CodeSystem" or not document.get("url"):
+            raise ValueError("Expected a CodeSystem with a url")
+        self._documents[document["url"]] = document
+        if document.get("version"):
+            self._documents[f"{document['url']}|{document['version']}"] = document
 
     def add_value_set_from_json(self, json_data: ResourceInput) -> None:
         """Add a value set given as a wire dict or a pydantic model of any R4 ValueSet shape.
@@ -153,117 +175,65 @@ class InMemoryTerminologyService(TerminologyService):
                 return self._value_sets[key]
         return self._value_sets.get(url)
 
-    def _get_codes_in_value_set(self, value_set: ValueSet) -> set[tuple[str, str]]:
-        """Extract all (system, code) pairs from a value set.
-
-        Args:
-            value_set: ValueSet to extract codes from
-
-        Returns:
-            Set of (system, code) tuples
-        """
-        codes: set[tuple[str, str]] = set()
-
-        # From expansion
-        if value_set.expansion and value_set.expansion.contains:
-            for item in value_set.expansion.contains:
-                if item.system and item.code:
-                    codes.add((item.system, item.code))
-
-        # From compose
-        if value_set.compose:
-            for include in value_set.compose.include:
-                system = include.system or ""
-                for concept in include.concept:
-                    codes.add((system, concept.code))
-
-        return codes
-
     def validate_code(self, request: ValidateCodeRequest) -> ValidateCodeResponse:
-        """Validate a code against a value set."""
-        # Get the value set
-        value_set = None
+        """Validate a code against a value set.
+
+        Raises:
+            TerminologyServiceError: The value set is not loaded, or includes something that is not
+        """
         if request.valueSet:
-            value_set = request.valueSet
-        elif request.url:
-            value_set = self.get_value_set(request.url)
+            document: Mapping[str, Any] | None = request.valueSet.model_dump(exclude_none=True)
+        else:
+            document = self._documents.get(request.url or "")
+        if document is None or document.get("resourceType") != "ValueSet":
+            raise TerminologyServiceError(f"Value set {request.url} is not loaded")
 
-        if not value_set:
-            return ValidateCodeResponse(
-                result=False,
-                message="Value set not found",
-            )
+        if request.codeableConcept and request.codeableConcept.coding:
+            undecided = False
+            for coding in request.codeableConcept.coding:
+                if not coding.system or not coding.code:
+                    continue
+                verdict = in_document(self._documents.get, document, coding.system, coding.code)
+                if verdict:
+                    return ValidateCodeResponse(result=True, display=coding.display)
+                undecided = undecided or verdict is None
+            if undecided:
+                raise self._undecided(document)
+            return ValidateCodeResponse(result=False, message="None of the codings are in the value set")
 
-        # Extract code to validate
-        code = request.code
-        system = request.system
-        display = request.display
-
+        code, system, display = request.code, request.system, request.display
         if request.coding:
             code = request.coding.code or code
             system = request.coding.system or system
             display = request.coding.display or display
-
-        if request.codeableConcept and request.codeableConcept.coding:
-            # Check if any coding matches
-            codes_in_vs = self._get_codes_in_value_set(value_set)
-            for coding in request.codeableConcept.coding:
-                if coding.system and coding.code and (coding.system, coding.code) in codes_in_vs:
-                    return ValidateCodeResponse(
-                        result=True,
-                        display=coding.display,
-                    )
-            return ValidateCodeResponse(
-                result=False,
-                message="None of the codings are in the value set",
-            )
-
         if not code:
-            return ValidateCodeResponse(
-                result=False,
-                message="No code provided",
-            )
+            return ValidateCodeResponse(result=False, message="No code provided")
 
-        # Check if code is in value set
-        codes_in_vs = self._get_codes_in_value_set(value_set)
+        verdict = in_document(self._documents.get, document, system or None, code)
+        if verdict is None:
+            raise self._undecided(document)
+        if verdict:
+            return ValidateCodeResponse(result=True, display=display)
+        return ValidateCodeResponse(result=False, message=f"Code '{code}' not found in value set")
 
-        # Try with system
-        if system and (system, code) in codes_in_vs:
-            return ValidateCodeResponse(
-                result=True,
-                display=display,
-            )
-
-        # Try without system (for single-system value sets)
-        for vs_system, vs_code in codes_in_vs:
-            if vs_code == code and (not system or system == vs_system):
-                return ValidateCodeResponse(
-                    result=True,
-                    display=display,
-                )
-
-        return ValidateCodeResponse(
-            result=False,
-            message=f"Code '{code}' not found in value set",
+    @staticmethod
+    def _undecided(document: Mapping[str, Any]) -> TerminologyServiceError:
+        """The error for a value set that includes something this service does not hold."""
+        return TerminologyServiceError(
+            f"Value set {document.get('url')} includes a code system, a filter or a value set that is not loaded"
         )
 
     def member_of(self, request: MemberOfRequest) -> MemberOfResponse:
-        """Check if a code is a member of a value set."""
-        value_set = self.get_value_set(request.valueSetUrl)
+        """Check if a code is a member of a value set.
 
-        if not value_set:
-            return MemberOfResponse(
-                result=False,
-                valueSetUrl=request.valueSetUrl,
-                code=request.code,
-                system=request.system,
-            )
-
-        codes_in_vs = self._get_codes_in_value_set(value_set)
-        is_member = (request.system, request.code) in codes_in_vs
-
+        Raises:
+            TerminologyServiceError: The value set is not loaded, or includes something that is not
+        """
+        answer = self.validate_code(
+            ValidateCodeRequest(url=request.valueSetUrl, code=request.code, system=request.system)
+        )
         return MemberOfResponse(
-            result=is_member,
+            result=answer.result,
             valueSetUrl=request.valueSetUrl,
             code=request.code,
             system=request.system,
@@ -331,63 +301,57 @@ class FHIRTerminologyService(TerminologyService):
         """Close the HTTP client without suppressing anything raised in the scope."""
         self.close()
 
-    def _make_request(self, method: str, path: str, data: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def _make_request(
+        self,
+        method: str,
+        path: str,
+        data: dict[str, Any] | None = None,
+        params: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Make an HTTP request to the FHIR server.
 
         Args:
             method: HTTP method (GET, POST)
             path: Request path
             data: Optional request body
+            params: Query parameters, encoded by the client
 
         Returns:
-            Response JSON or None on error
+            Response JSON
+
+        Raises:
+            TerminologyServiceError: The server cannot be reached, refuses, or answers with no JSON object
         """
         try:
             # `json=None` sends no body at all, so an absent or empty payload stays a bodiless request.
-            body = data if data else None
-            response = self._client.request(method, path, json=body)
+            response = self._client.request(method, path, json=data or None, params=params)
             response.raise_for_status()
             # FHIR server responses are decoded at the JSON boundary and validated by the caller
-            payload: dict[str, Any] = json.loads(response.content.decode("utf-8"))
-            return payload
-        except httpx2.HTTPError:
-            return None
-        except json.JSONDecodeError:
-            return None
+            payload = json.loads(response.content.decode("utf-8"))
+        except (httpx2.HTTPError, ValueError) as error:
+            raise TerminologyServiceError(f"{self.base_url}{path} gave no answer: {error}") from error
+        if not isinstance(payload, dict):
+            raise TerminologyServiceError(f"{self.base_url}{path} answered with no FHIR resource")
+        return payload
 
     def validate_code(self, request: ValidateCodeRequest) -> ValidateCodeResponse:
-        """Validate code via FHIR server."""
-        params: dict[str, Any] = {}
-        if request.url:
-            params["url"] = request.url
-        if request.code:
-            params["code"] = request.code
-        if request.system:
-            params["system"] = request.system
+        """Validate code via FHIR server.
 
-        # Build query string
-        query = "&".join(f"{k}={v}" for k, v in params.items())
-        path = f"/ValueSet/$validate-code?{query}"
-
-        result = self._make_request("GET", path)
-        if result:
-            # Parse Parameters response
-            is_valid = False
-            message = None
-            display = None
-
-            for param in result.get("parameter", []):
-                name = param.get("name")
-                if name == "result":
-                    is_valid = param.get("valueBoolean", False)
-                elif name == "message":
-                    message = param.get("valueString")
-                elif name == "display":
-                    display = param.get("valueString")
-
-            return ValidateCodeResponse(result=is_valid, message=message, display=display)
-
-        return ValidateCodeResponse(result=False, message="Failed to contact terminology server")
+        Raises:
+            TerminologyServiceError: The server gives no answer
+        """
+        stated = {"url": request.url, "code": request.code, "system": request.system}
+        path = "/ValueSet/$validate-code"
+        answer = self._make_request("GET", path, params={name: value for name, value in stated.items() if value})
+        held = {parameter.get("name"): parameter for parameter in answer.get("parameter", [])}
+        result = held.get("result", {}).get("valueBoolean")
+        if not isinstance(result, bool):
+            raise TerminologyServiceError(f"{self.base_url}{path} answered without a result")
+        return ValidateCodeResponse(
+            result=result,
+            message=held.get("message", {}).get("valueString"),
+            display=held.get("display", {}).get("valueString"),
+        )
 
     def member_of(self, request: MemberOfRequest) -> MemberOfResponse:
         """Check membership via FHIR server."""
@@ -406,39 +370,32 @@ class FHIRTerminologyService(TerminologyService):
         )
 
     def subsumes(self, request: SubsumesRequest) -> SubsumesResponse:
-        """Check subsumption via FHIR server."""
-        params = {
-            "codeA": request.codeA,
-            "codeB": request.codeB,
-            "system": request.system,
-        }
+        """Check subsumption via FHIR server.
+
+        Raises:
+            TerminologyServiceError: The server gives no answer
+        """
+        params = {"codeA": request.codeA, "codeB": request.codeB, "system": request.system}
         if request.version:
             params["version"] = request.version
-
-        query = "&".join(f"{k}={v}" for k, v in params.items())
-        path = f"/CodeSystem/$subsumes?{query}"
-
-        result = self._make_request("GET", path)
-        if result:
-            for param in result.get("parameter", []):
-                if param.get("name") == "outcome":
-                    return SubsumesResponse(outcome=param.get("valueCode", "not-subsumed"))
-
-        return SubsumesResponse(outcome="not-subsumed")
+        path = "/CodeSystem/$subsumes"
+        answer = self._make_request("GET", path, params=params)
+        for parameter in answer.get("parameter", []):
+            if parameter.get("name") == "outcome" and parameter.get("valueCode"):
+                return SubsumesResponse(outcome=parameter["valueCode"])
+        raise TerminologyServiceError(f"{self.base_url}{path} answered without an outcome")
 
     def get_value_set(self, url: str, version: str | None = None) -> ValueSet | None:
-        """Get value set from FHIR server."""
+        """Get value set from FHIR server, None when the server holds none under the url.
+
+        Raises:
+            TerminologyServiceError: The server gives no answer
+        """
         params = {"url": url}
         if version:
             params["version"] = version
-
-        query = "&".join(f"{k}={v}" for k, v in params.items())
-        path = f"/ValueSet?{query}"
-
-        result = self._make_request("GET", path)
-        if result and result.get("entry"):
-            entry = result["entry"][0]
+        answer = self._make_request("GET", "/ValueSet", params=params)
+        for entry in answer.get("entry") or []:
             if "resource" in entry:
                 return ValueSet.model_validate(entry["resource"])
-
         return None

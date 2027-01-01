@@ -154,7 +154,7 @@ def join_name_segments(*segments: str) -> str:
 
 def is_valid_fhir_code(value: str | None) -> bool:
     """Check `value` against the R4 `code` datatype: non-empty, single internal spaces only."""
-    return bool(value) and _FHIR_CODE_PATTERN.match(value or "") is not None
+    return bool(value) and _FHIR_CODE_PATTERN.fullmatch(value or "") is not None
 
 
 def describe_code_defect(code: str) -> str | None:
@@ -184,7 +184,7 @@ def describe_code_defect(code: str) -> str | None:
 
 def is_valid_fhir_id(value: str) -> bool:
     """Check `value` against the R4 `id` datatype: ASCII letters/digits/hyphen/dot, 1-64 characters."""
-    return _FHIR_ID_PATTERN.match(value) is not None
+    return _FHIR_ID_PATTERN.fullmatch(value) is not None
 
 
 #: The R4 `id` length limit every emitted artifact id is bounded against.
@@ -204,7 +204,7 @@ _FHIR_NAME_PATTERN = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 
 def is_fhir_name(value: str) -> bool:
     """Check `value` against the FHIR computer-friendly name shape: an upper-case letter, then word characters."""
-    return _FHIR_NAME_PATTERN.match(value) is not None
+    return _FHIR_NAME_PATTERN.fullmatch(value) is not None
 
 
 #: How many characters a DHIS2 UID carries, and the shape of them: one ASCII letter, then ten
@@ -216,7 +216,7 @@ _DHIS2_UID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9]{10}$")
 
 def is_dhis2_uid(value: str) -> bool:
     """Check `value` against the DHIS2 UID shape: one ASCII letter followed by ten alphanumeric places."""
-    return _DHIS2_UID_PATTERN.match(value) is not None
+    return _DHIS2_UID_PATTERN.fullmatch(value) is not None
 
 
 def bounded_slug(slug: str, uid: str, limit: int) -> str:

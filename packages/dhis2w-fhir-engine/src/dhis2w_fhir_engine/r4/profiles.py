@@ -7,7 +7,8 @@ package is a file, or its bytes, the caller already has.
 A check walks a definition's snapshot beside the document. It judges cardinality, elements the
 definition does not have, primitive formats, fixed and pattern values, `minValue`, `maxValue` and
 `maxLength`, slices, required bindings, and invariants of severity `error`. What it could not decide
-because something was not loaded is in `ProfileReport.unchecked`, beside the violations it found. The
+because something was not loaded, or because a slice cannot be told apart, is in
+`ProfileReport.unchecked`, beside the violations it found. The
 target types of references, the order of slices, and bindings weaker than required are not judged.
 """
 
@@ -16,6 +17,7 @@ import io
 import json
 import re
 import tarfile
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from copy import deepcopy
 from decimal import Decimal
@@ -31,6 +33,7 @@ from ..evaluation.fhirpath import FHIRPathEvaluator, unwrap_primitives
 from ..evaluation.fhirpath.values import typed_primitive
 from ..ingest import ResourceInput, as_resource_dict
 from .binding import STRUCTURE_DEFINITION_BASE
+from .terminology.membership import any_of, in_value_set
 
 _LOADED_TYPES = ("StructureDefinition", "ValueSet", "CodeSystem")
 
@@ -244,9 +247,15 @@ class ProfileRegistry:
             self._definitions[canonical] = _Definition(document)
         return self._definitions[canonical]
 
+    def usable(self, canonical: str) -> _Definition | None:
+        """The arranged StructureDefinition a canonical names, or None when it is not loaded with a snapshot."""
+        document = self.resolve(canonical)
+        stated = document is not None and (document.get("snapshot") or {}).get("element")
+        return self.definition(canonical) if stated else None
+
     def type_definition(self, type_code: str) -> _Definition | None:
-        """The base definition of an R4 type, or None when it is not loaded."""
-        return self.definition(f"{STRUCTURE_DEFINITION_BASE}/{type_code}")
+        """The base definition of an R4 type, or None when it is not loaded with a snapshot."""
+        return self.usable(f"{STRUCTURE_DEFINITION_BASE}/{type_code}")
 
     def check(self, resource: ResourceInput, profile: str, context: EvaluationContext | None = None) -> ProfileReport:
         """Check a resource, or one element of a datatype, against a profile.
@@ -297,7 +306,7 @@ class ProfileRegistry:
                 located = self._locate(element, context)
                 owner = next((node for node in owners if located and node.path == located.path), owner)
             check = _Check(self, context, context.root_resource or {})
-            if check.matching_slice(owner, _Item(deepcopy(unwrap_primitives(element)), owner.path)) == name:
+            if check.matching_slice(owner, _Item(deepcopy(unwrap_primitives(element)), owner.path))[0] == name:
                 matched.append(element)
         return matched
 
@@ -339,15 +348,18 @@ class ProfileRegistry:
         """The elements under a node: its own, those it refers to, or those of its type."""
         if node.children:
             return node.children
-        reference = str(node.element.get("contentReference", ""))
-        if reference:
-            url, _, identity = reference.partition("#")
-            definition = (self.definition(url) if url else None) or node.definition
-            referred = definition.nodes.get(identity) or node.definition.nodes.get(identity)
+        if node.element.get("contentReference"):
+            referred = self.referred(node)
             return referred.children if referred else {}
         code = type_code or (node.types[0].get("code") if len(node.types) == 1 else None)
         described = self.type_definition(code) if code else None
         return described.root.children if described else {}
+
+    def referred(self, node: _Node) -> _Node | None:
+        """The element whose content rules a `contentReference` takes over, None when nothing loaded holds it."""
+        url, _, identity = str(node.element.get("contentReference", "")).partition("#")
+        definition = (self.usable(url) if url else None) or node.definition
+        return definition.nodes.get(identity) or node.definition.nodes.get(identity)
 
 
 def _conforms_by_type(element: Any, profile: str) -> bool | None:
@@ -432,11 +444,11 @@ class _Check:
         """Record one violation, once however many definitions state the rule."""
         self.issues[ProfileIssue(path=item_path, kind=kind, message=message)] = None
 
-    def _violates(self, item: _Item, definition: _Definition) -> bool:
+    def _violates(self, item: _Item, definition: _Definition, node: _Node) -> bool:
         """Whether an item breaks a definition, judged aside so a choice of profiles can be tried in turn."""
         aside = _Check(self.registry, self.context, self.document)
         aside.resource, aside.root = self.resource, self.root
-        aside._check_definition(item, definition)
+        aside._check_within(item, definition, node)
         self.unchecked.update(aside.unchecked)
         return bool(aside.issues)
 
@@ -452,28 +464,37 @@ class _Check:
 
     def _check_item(self, item: _Item, node: _Node) -> None:
         """Judge one value against its element: the element's rules, then what is inside it."""
-        self._check_rules(item, node)
         code = item.type_code
+        if item.value is not None and not isinstance(item.value, dict) and _is_object(node, code):
+            self._report(item.path, ProfileIssueKind.TYPE, f"expected an object, found {json.dumps(item.value)}")
+            return
+        self._check_rules(item, node)
+        if code:
+            self._check_primitive(item, code)
         if node.children:
             self._check_children(item, node.children)
         elif node.element.get("contentReference"):
-            self._check_children(item, self.registry.children(node))
+            referred = self.registry.referred(node)
+            if referred is None:
+                self.unchecked[f"{node.element['contentReference']} is not loaded"] = None
+                return
+            self._check_rules(item, referred)
+            self._check_children(item, referred.children)
         elif code:
             self._check_type(item, node, code)
 
     def _check_type(self, item: _Item, node: _Node, code: str) -> None:
         """Judge a value by its datatype, by the profiles its element puts on that type, or by its resource type."""
-        self._check_primitive(item, code)
         allowed = next((entry for entry in node.types if entry.get("code") == code), {})
         profiles = [str(url) for url in allowed.get("profile") or []]
-        definitions = [found for url in profiles if (found := self.registry.definition(url))]
+        definitions = [found for url in profiles if (found := self.registry.usable(url))]
         if profiles:
             if len(definitions) < len(profiles):
-                missing = sorted(url for url in profiles if self.registry.definition(url) is None)
-                self.unchecked[f"profile {', '.join(missing)} is not loaded"] = None
+                missing = sorted(url for url in profiles if self.registry.usable(url) is None)
+                self.unchecked[f"profile {', '.join(missing)} is not loaded with a snapshot"] = None
             elif len(definitions) == 1:
-                self._check_within(item, definitions[0])
-            elif all(self._violates(item, definition) for definition in definitions):
+                self._check_within(item, definitions[0], node)
+            elif all(self._violates(item, definition, node) for definition in definitions):
                 self._report(item.path, ProfileIssueKind.TYPE, f"conforms to none of {', '.join(profiles)}")
             return
         if not isinstance(item.value, dict):
@@ -487,15 +508,20 @@ class _Check:
         if definition is None:
             self.unchecked[f"type {name} is not loaded"] = None
             return
-        self._check_within(item, definition)
+        self._check_within(item, definition, node)
 
-    def _check_within(self, item: _Item, definition: _Definition) -> None:
-        """Judge a value against a definition, moving `%resource` when the value is a resource of its own."""
-        resource = self.resource
+    def _check_within(self, item: _Item, definition: _Definition, node: _Node) -> None:
+        """Judge a value against a definition, moving `%resource` when the value is a resource of its own.
+
+        `%rootResource` stays the container for a contained resource, and moves too for one that
+        stands by itself, such as the resource of a Bundle entry.
+        """
+        resource, root = self.resource, self.root
         if isinstance(item.value, dict) and "resourceType" in item.value:
             self.resource = item.value
+            self.root = root if node.path.endswith(".contained") else item.value
         self._check_definition(item, definition)
-        self.resource = resource
+        self.resource, self.root = resource, root
 
     def _check_children(self, item: _Item, children: dict[str, _Node]) -> None:
         """Judge the elements inside a value: how many of each, each of them, and any no element accounts for."""
@@ -544,10 +570,10 @@ class _Check:
                     suffix = f"[{index}]" if repeats else ""
                     yield _Item(one, f"{item.path}.{key}{suffix}", code, beside)
 
-    def _check_count(self, path: str, name: str, count: int, node: _Node, label: str = "") -> None:
-        """Judge how often an element or a slice occurs."""
+    def _check_count(self, path: str, name: str, count: int, node: _Node, label: str = "", undecided: int = 0) -> None:
+        """Judge how often an element or a slice occurs; values that may belong to a slice can fill its minimum."""
         minimum, maximum = int(node.element.get("min", 0)), str(node.element.get("max", "*"))
-        if count < minimum or (maximum != "*" and count > int(maximum)):
+        if count + undecided < minimum or (maximum != "*" and count > int(maximum)):
             self._report(
                 f"{path}.{name}{label}", ProfileIssueKind.CARDINALITY, f"found {count}, allowed {minimum}..{maximum}"
             )
@@ -661,58 +687,69 @@ class _Check:
 
     def _check_binding(self, item: _Item, value_set: str) -> None:
         """Judge a coded value against the value set its element requires."""
-        value = item.value
-        if isinstance(value, dict):
-            codings = value.get("coding") or [] if "coding" in value or "text" in value else [value]
-        else:
-            codings = [{"code": value}]
-        verdicts = [self._is_member(value_set, coding) for coding in codings if isinstance(coding, dict)]
-        if True in verdicts:
+        codings = _codings(item.value)
+        verdict = any_of(self._is_member(value_set, coding) for coding in codings)
+        if verdict:
             return
-        if None in verdicts:
+        if verdict is None:
             self.unchecked[f"value set {value_set} could not be decided"] = None
             return
-        shown = ", ".join(str(coding.get("code")) for coding in codings if isinstance(coding, dict)) or "no code"
+        stated = [coding.get("code") if isinstance(coding, dict) else coding for coding in codings]
+        shown = ", ".join(str(code) for code in stated) or "no code"
         self._report(item.path, ProfileIssueKind.BINDING, f"{shown} is not in the required value set {value_set}")
 
-    def _is_member(self, value_set: str, coding: dict[str, Any]) -> bool | None:
-        """Whether a code is in a value set, from what is loaded or the caller's terminology, None when unknown."""
-        code, system = coding.get("code"), coding.get("system")
+    def _is_member(self, value_set: str, coded: Any) -> bool | None:
+        """Whether a code is in a value set, from what is loaded or the caller's terminology, None when unknown.
+
+        A bare `code` takes its system from the binding. A Coding states its own, and without one it is
+        in no value set.
+        """
+        code, system = (coded.get("code"), coded.get("system")) if isinstance(coded, dict) else (coded, None)
         if not isinstance(code, str):
             return False
-        verdict = _in_value_set(self.registry, value_set, system, code, frozenset())
+        verdict = in_value_set(self.registry.resolve, value_set, system, code)
+        if system is None:
+            return False if verdict and isinstance(coded, dict) else verdict
         provider = self.context.terminology_provider if self.context else None
-        if verdict is None and provider is not None and system:
-            return provider.member_of(value_set.partition("|")[0], code, str(system))
+        if verdict is None and provider is not None:
+            try:
+                return provider.member_of(value_set.partition("|")[0], code, str(system))
+            except Exception:  # A terminology server that fails has decided nothing about the document.
+                return None
         return verdict
 
     def _check_slices(self, path: str, name: str, held: list[_Item], node: _Node) -> None:
         """Sort the values of a sliced element into its slices, and judge each slice."""
         members: dict[str, list[_Item]] = {slice_name: [] for slice_name in node.slices}
+        possible = Counter[str]()
         for item in held:
-            slice_name = self.matching_slice(node, item)
+            slice_name, undecided = self.matching_slice(node, item)
             if slice_name is not None:
                 members[slice_name].append(item)
+            elif undecided:
+                possible.update(undecided)
             elif (node.element.get("slicing") or {}).get("rules") == "closed":
                 self._report(item.path, ProfileIssueKind.SLICING, "is in no slice, and no other value is allowed")
         for slice_name, items in members.items():
             slice_node = node.slices[slice_name]
-            self._check_count(path, name, len(items), slice_node, f":{slice_name}")
+            self._check_count(path, name, len(items), slice_node, f":{slice_name}", possible[slice_name])
             for item in items:
                 self._check_item(item, slice_node)
 
-    def matching_slice(self, node: _Node, item: _Item) -> str | None:
-        """The slice whose discriminators a value meets, None when it is in none that could be decided."""
+    def matching_slice(self, node: _Node, item: _Item) -> tuple[str | None, list[str]]:
+        """The slice whose discriminators a value meets, if any, and the slices it may be in for all that is known."""
         discriminators = (node.element.get("slicing") or {}).get("discriminator") or []
+        undecided: list[str] = []
         for name, slice_node in node.slices.items():
             verdicts = [self._discriminates(item, slice_node, entry) for entry in discriminators]
             if False in verdicts:
                 continue
             if not verdicts or None in verdicts:
                 self.unchecked[f"slice {node.path}:{name} could not be told apart"] = None
+                undecided.append(name)
                 continue
-            return name
-        return None
+            return name, undecided
+        return None, undecided
 
     def _discriminates(self, item: _Item, slice_node: _Node, discriminator: Mapping[str, Any]) -> bool | None:
         """Whether a value meets one discriminator of a slice, None when it cannot be decided."""
@@ -736,10 +773,9 @@ class _Check:
         binding = (target.element.get("binding") or {}) if target else {}
         if binding.get("strength") != "required" or not binding.get("valueSet"):
             return None
-        verdicts = [
-            self._is_member(str(binding["valueSet"]), coding) for value in found for coding in (_codings(value))
-        ]
-        return True if True in verdicts else None if None in verdicts else False
+        return any_of(
+            self._is_member(str(binding["valueSet"]), coding) for value in found for coding in _codings(value)
+        )
 
     def _has_slice_type(self, item: _Item, slice_node: _Node, segments: list[str]) -> bool | None:
         """Whether the value a type discriminator points at is of a type the slice allows."""
@@ -773,7 +809,7 @@ class _Check:
             child = node.children.get(segments[depth])
             if child is None:
                 profiles = [str(url) for entry in node.types for url in entry.get("profile") or []]
-                definition = self.registry.definition(profiles[0]) if len(profiles) == 1 else None
+                definition = self.registry.usable(profiles[0]) if len(profiles) == 1 else None
                 children = definition.root.children if definition else self.registry.children(node)
                 child = children.get(segments[depth])
             if child is None:
@@ -791,11 +827,16 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(held)
 
 
-def _codings(value: Any) -> list[dict[str, Any]]:
-    """The codings a coded value holds: a code, a Coding, or a CodeableConcept."""
-    if isinstance(value, dict):
-        return [coding for coding in value.get("coding", [value]) if isinstance(coding, dict)]
-    return [{"code": value}]
+def _codings(value: Any) -> list[Any]:
+    """What a coded value holds: the codings of a CodeableConcept, or the one Coding, Quantity or bare code it is."""
+    if isinstance(value, dict) and ("coding" in value or "text" in value):
+        return [coding for coding in value.get("coding") or [] if isinstance(coding, dict)]
+    return [value]
+
+
+def _is_object(node: _Node, code: str | None) -> bool:
+    """Whether an element holds a complex type, which JSON writes as an object."""
+    return bool(node.element.get("contentReference") or (code and code[:1].isupper()))
 
 
 def _primitive_regex(definition: _Definition) -> str | None:
@@ -803,74 +844,3 @@ def _primitive_regex(definition: _Definition) -> str | None:
     value = definition.root.children.get("value")
     extensions = [extension for entry in (value.types if value else []) for extension in entry.get("extension") or []]
     return next((str(entry["valueString"]) for entry in extensions if entry.get("url") == _REGEX_EXTENSION_URL), None)
-
-
-def _in_value_set(
-    registry: ProfileRegistry, canonical: str, system: Any, code: str, visiting: frozenset[str]
-) -> bool | None:
-    """Whether a code is in a loaded value set; a code without a system matches in any. None when undecidable."""
-    document = registry.resolve(canonical)
-    if document is None or document.get("resourceType") != "ValueSet" or canonical in visiting:
-        return None
-    visiting = visiting | {canonical}
-    compose = document.get("compose") or {}
-    included = _any_of(_in_component(registry, part, system, code, visiting) for part in compose.get("include") or [])
-    excluded = _any_of(_in_component(registry, part, system, code, visiting) for part in compose.get("exclude") or [])
-    verdict = False if excluded else None if excluded is None and included is not False else included
-    expansion = document.get("expansion") or {}
-    if (verdict is None or not compose) and expansion.get("contains"):
-        entries = list(_expanded(expansion["contains"]))
-        if any(entry.get("code") == code and system in (None, entry.get("system")) for entry in entries):
-            return True
-        return None if int(expansion.get("total", 0)) > len(entries) else False
-    return verdict if compose else None
-
-
-def _any_of(verdicts: Iterator[bool | None]) -> bool | None:
-    """Whether any verdict holds: True wins, then an undecided one, then False."""
-    found = set(verdicts)
-    return True if True in found else None if None in found else False
-
-
-def _expanded(entries: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
-    """Every selectable entry of an expansion, however deep."""
-    for entry in entries:
-        if not entry.get("abstract"):
-            yield entry
-        yield from _expanded(entry.get("contains") or [])
-
-
-def _in_component(
-    registry: ProfileRegistry, component: dict[str, Any], system: Any, code: str, visiting: frozenset[str]
-) -> bool | None:
-    """Whether one include or exclude of a value set selects a code; everything it states must hold."""
-    verdicts: list[bool | None] = [
-        _in_value_set(registry, str(url), system, code, visiting) for url in component.get("valueSet") or []
-    ]
-    stated = component.get("system")
-    if stated:
-        if system not in (None, stated):
-            return False
-        if "concept" in component:
-            verdicts.append(any(concept.get("code") == code for concept in component["concept"]))
-        else:
-            listed = _in_code_system(registry, str(stated), code)
-            verdicts.append(None if component.get("filter") and listed is not False else listed)
-    return False if False in verdicts else None if None in verdicts or not verdicts else True
-
-
-def _in_code_system(registry: ProfileRegistry, url: str, code: str) -> bool | None:
-    """Whether a loaded code system defines a code, None when it is not loaded or not complete."""
-    document = registry.resolve(url)
-    if document is None or document.get("resourceType") != "CodeSystem" or document.get("content") != "complete":
-        return None
-    folded = document.get("caseSensitive") is False
-    wanted = code.casefold() if folded else code
-    pending = list(document.get("concept") or [])
-    while pending:
-        concept = pending.pop()
-        held = str(concept.get("code"))
-        if (held.casefold() if folded else held) == wanted:
-            return True
-        pending.extend(concept.get("concept") or [])
-    return False

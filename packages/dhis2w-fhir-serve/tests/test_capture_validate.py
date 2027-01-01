@@ -803,3 +803,56 @@ def _period(response: dict[str, Any], naming: CaptureNaming) -> dict[str, Any]:
             found: dict[str, Any] = extension
             return found
     raise AssertionError("the golden aggregate response carries no period extension")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"resourceType": "QuestionnaireResponse", "extension": [{"url": "x", "valueDecimal": NaN}]}',
+        b'{"resourceType": "QuestionnaireResponse", "extension": [{"url": "x", "valueDecimal": -Infinity}]}',
+        b'{"resourceType": "QuestionnaireResponse", "extension": [{"url": "x", "valueDecimal": 1e999}]}',
+        b'{"resourceType": "QuestionnaireResponse", "id": ' + b"1" * 5000 + b"}",
+        b"[" * 200_000,
+    ],
+    ids=["nan", "infinity", "too-large", "too-many-digits", "too-deep"],
+)
+def test_a_body_json_cannot_hold_is_a_bad_request(
+    body: bytes, capture_indexes: CaptureIndexCache, capture_naming: CaptureNaming, capture_store: ResourceStore
+) -> None:
+    """A number that is none, and a document nested without end, are refused rather than stored."""
+    with pytest.raises(CaptureRejection) as refused:
+        validate_response(body, capture_indexes, capture_naming, capture_store)
+    assert refused.value.http_status == 400
+    assert "is not valid JSON" in _diagnostics(refused.value.issues)
+
+
+def test_a_response_may_name_the_version_it_answers(
+    event_response: dict[str, Any],
+    capture_indexes: CaptureIndexCache,
+    capture_naming: CaptureNaming,
+    capture_store: ResourceStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The version served is accepted, and the receipt names the form without it; another version is refused."""
+    form = event_response["questionnaire"]
+    entry = capture_store.by_canonical(form)
+    assert entry is not None
+    monkeypatch.setitem(entry.body, "version", "1.2.0")
+    versioned = {**event_response, "questionnaire": f"{form}|1.2.0"}
+    assert _accept(versioned, capture_indexes, capture_naming, capture_store).canonical == form
+    other = {**event_response, "questionnaire": f"{form}|0.0.0-other"}
+    refused = _refuse(other, capture_indexes, capture_naming, capture_store)
+    assert "answers version 0.0.0-other" in _diagnostics(refused.issues)
+
+
+def test_items_inside_an_answer_are_refused(
+    event_response: dict[str, Any],
+    capture_indexes: CaptureIndexCache,
+    capture_naming: CaptureNaming,
+    capture_store: ResourceStore,
+) -> None:
+    """No question of a generated form has questions of its own, so their answers would go nowhere."""
+    answered = next(item for item in event_response["item"] if item.get("answer"))
+    answered["answer"][0]["item"] = [{"linkId": "another", "answer": [{"valueString": "x"}]}]
+    refused = _refuse(event_response, capture_indexes, capture_naming, capture_store)
+    assert "holds items of its own" in _diagnostics(refused.issues)

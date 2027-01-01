@@ -12,6 +12,7 @@ from dhis2w_fhir_engine.r4.terminology import (
     InMemoryTerminologyService,
     MemberOfRequest,
     SubsumesRequest,
+    TerminologyServiceError,
     ValidateCodeRequest,
 )
 from dhis2w_fhir_engine.r4.terminology.service import FHIRTerminologyService
@@ -34,8 +35,13 @@ def parameters(**named_values: Any) -> dict[str, Any]:
 
 
 def requested_url(router: respx.MockRouter) -> str:
-    """Read the URL of the last request the router saw."""
-    return str(router.calls.last.request.url)
+    """Read the URL of the last request the router saw, without its query."""
+    return str(router.calls.last.request.url.copy_with(query=None))
+
+
+def requested_query(router: respx.MockRouter) -> dict[str, str]:
+    """Read the query parameters of the last request as the server decodes them."""
+    return dict(router.calls.last.request.url.params)
 
 
 class TestClientLifetime:
@@ -85,9 +91,18 @@ class TestRequestConstruction:
 
             assert router.calls.last.request.method == "GET"
             assert router.calls.last.request.content == b""
-            assert requested_url(router) == (
-                f"{BASE_URL}/ValueSet/$validate-code?url={GENDER_VALUE_SET}&code=male&system={GENDER_SYSTEM}"
-            )
+            assert requested_url(router) == f"{BASE_URL}/ValueSet/$validate-code"
+            assert requested_query(router) == {"url": GENDER_VALUE_SET, "code": "male", "system": GENDER_SYSTEM}
+
+    def test_every_value_reaches_the_server_as_it_was_given(self) -> None:
+        """A code or a url holding `&`, `#`, `+` or `%` is one value, not several."""
+        asked = {"url": "http://example.org/ValueSet/a?b=1&c=2", "code": "A+B&x=1#50%", "system": "urn:units"}
+        with respx.mock(base_url=BASE_URL) as router:
+            router.get("/ValueSet/$validate-code").respond(json=parameters(result=True))
+
+            FHIRTerminologyService(BASE_URL).validate_code(ValidateCodeRequest.model_validate(asked))
+
+            assert requested_query(router) == asked
 
     def test_a_post_carries_the_json_body(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
@@ -104,26 +119,29 @@ class TestRequestConstruction:
                 "parameter": [],
             }
 
-    def test_a_transport_failure_yields_no_payload(self) -> None:
+    def test_a_transport_failure_is_an_error(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/ValueSet").mock(side_effect=httpx2.ConnectError("boom"))
             service = FHIRTerminologyService(BASE_URL)
 
-            assert service._make_request("GET", "/ValueSet") is None
+            with pytest.raises(TerminologyServiceError, match="gave no answer"):
+                service._make_request("GET", "/ValueSet")
 
-    def test_a_server_error_yields_no_payload(self) -> None:
+    def test_a_server_error_is_an_error(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/ValueSet").respond(500)
             service = FHIRTerminologyService(BASE_URL)
 
-            assert service._make_request("GET", "/ValueSet") is None
+            with pytest.raises(TerminologyServiceError, match="gave no answer"):
+                service._make_request("GET", "/ValueSet")
 
-    def test_a_body_that_is_not_json_yields_no_payload(self) -> None:
+    def test_a_body_that_is_not_json_is_an_error(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/ValueSet").respond(content=b"<html>gateway timeout</html>")
             service = FHIRTerminologyService(BASE_URL)
 
-            assert service._make_request("GET", "/ValueSet") is None
+            with pytest.raises(TerminologyServiceError, match="gave no answer"):
+                service._make_request("GET", "/ValueSet")
 
 
 class TestRemoteValidateCode:
@@ -155,17 +173,15 @@ class TestRemoteValidateCode:
             assert response.message == "Unknown code 'wombat'"
             assert response.display is None
 
-    def test_parameters_without_a_result_read_as_invalid(self) -> None:
+    def test_parameters_without_a_result_are_no_answer(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/ValueSet/$validate-code").respond(
                 json={"resourceType": "Parameters", "parameter": [{"name": "version"}]}
             )
             service = FHIRTerminologyService(BASE_URL)
 
-            response = service.validate_code(ValidateCodeRequest(url=GENDER_VALUE_SET, code="male"))
-
-            assert response.result is False
-            assert response.message is None
+            with pytest.raises(TerminologyServiceError):
+                service.validate_code(ValidateCodeRequest(url=GENDER_VALUE_SET, code="male"))
 
     def test_an_empty_request_still_reaches_the_operation(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
@@ -175,27 +191,23 @@ class TestRemoteValidateCode:
             response = service.validate_code(ValidateCodeRequest())
 
             assert response.result is False
-            assert requested_url(router) == f"{BASE_URL}/ValueSet/$validate-code?"
+            assert requested_url(router) == f"{BASE_URL}/ValueSet/$validate-code"
 
-    def test_an_unreachable_server_reports_the_contact_failure(self) -> None:
+    def test_an_unreachable_server_is_an_error(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/ValueSet/$validate-code").mock(side_effect=httpx2.ConnectError("boom"))
             service = FHIRTerminologyService(BASE_URL)
 
-            response = service.validate_code(ValidateCodeRequest(url=GENDER_VALUE_SET, code="male"))
+            with pytest.raises(TerminologyServiceError):
+                service.validate_code(ValidateCodeRequest(url=GENDER_VALUE_SET, code="male"))
 
-            assert response.result is False
-            assert response.message == "Failed to contact terminology server"
-
-    def test_an_empty_json_body_reports_the_contact_failure(self) -> None:
+    def test_an_empty_json_body_is_no_answer(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/ValueSet/$validate-code").respond(json={})
             service = FHIRTerminologyService(BASE_URL)
 
-            response = service.validate_code(ValidateCodeRequest(url=GENDER_VALUE_SET, code="male"))
-
-            assert response.result is False
-            assert response.message == "Failed to contact terminology server"
+            with pytest.raises(TerminologyServiceError):
+                service.validate_code(ValidateCodeRequest(url=GENDER_VALUE_SET, code="male"))
 
 
 class TestRemoteMemberOf:
@@ -213,7 +225,7 @@ class TestRemoteMemberOf:
             assert response.code == "male"
             assert response.system == GENDER_SYSTEM
             assert response.valueSetUrl == GENDER_VALUE_SET
-            assert requested_url(router).startswith(f"{BASE_URL}/ValueSet/$validate-code?url={GENDER_VALUE_SET}")
+            assert requested_query(router)["url"] == GENDER_VALUE_SET
 
     def test_a_non_member_reads_false(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
@@ -226,15 +238,14 @@ class TestRemoteMemberOf:
             assert response.result is False
             assert response.code == "wombat"
 
-    def test_an_unreachable_server_reads_as_not_a_member(self) -> None:
+    def test_an_unreachable_server_has_not_said_no(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/ValueSet/$validate-code").mock(side_effect=httpx2.ConnectError("boom"))
             service = FHIRTerminologyService(BASE_URL)
 
             request = MemberOfRequest(code="male", system=GENDER_SYSTEM, valueSetUrl=GENDER_VALUE_SET)
-            response = service.member_of(request)
-
-            assert response.result is False
+            with pytest.raises(TerminologyServiceError):
+                service.member_of(request)
 
 
 class TestRemoteSubsumes:
@@ -261,9 +272,8 @@ class TestRemoteSubsumes:
 
             service.subsumes(SubsumesRequest(codeA="73211009", codeB="44054006", system=SNOMED))
 
-            assert requested_url(router) == (
-                f"{BASE_URL}/CodeSystem/$subsumes?codeA=73211009&codeB=44054006&system={SNOMED}"
-            )
+            assert requested_url(router) == f"{BASE_URL}/CodeSystem/$subsumes"
+            assert requested_query(router) == {"codeA": "73211009", "codeB": "44054006", "system": SNOMED}
 
     def test_a_version_joins_the_query(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
@@ -274,38 +284,35 @@ class TestRemoteSubsumes:
 
             service.subsumes(SubsumesRequest(codeA="73211009", codeB="73211009", system=SNOMED, version="20240301"))
 
-            assert requested_url(router).endswith("&version=20240301")
+            assert requested_query(router)["version"] == "20240301"
 
-    def test_an_outcome_defaults_to_not_subsumed_when_the_code_is_absent(self) -> None:
+    def test_an_outcome_without_its_code_is_no_answer(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/CodeSystem/$subsumes").respond(
                 json={"resourceType": "Parameters", "parameter": [{"name": "outcome"}]}
             )
             service = FHIRTerminologyService(BASE_URL)
 
-            response = service.subsumes(SubsumesRequest(codeA="73211009", codeB="44054006", system=SNOMED))
+            with pytest.raises(TerminologyServiceError):
+                service.subsumes(SubsumesRequest(codeA="73211009", codeB="44054006", system=SNOMED))
 
-            assert response.outcome == "not-subsumed"
-
-    def test_parameters_without_an_outcome_read_as_not_subsumed(self) -> None:
+    def test_parameters_without_an_outcome_are_no_answer(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/CodeSystem/$subsumes").respond(
                 json={"resourceType": "Parameters", "parameter": [{"name": "message"}]}
             )
             service = FHIRTerminologyService(BASE_URL)
 
-            response = service.subsumes(SubsumesRequest(codeA="73211009", codeB="44054006", system=SNOMED))
+            with pytest.raises(TerminologyServiceError):
+                service.subsumes(SubsumesRequest(codeA="73211009", codeB="44054006", system=SNOMED))
 
-            assert response.outcome == "not-subsumed"
-
-    def test_an_unreachable_server_reads_as_not_subsumed(self) -> None:
+    def test_an_unreachable_server_has_not_ruled_subsumption_out(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/CodeSystem/$subsumes").mock(side_effect=httpx2.ConnectError("boom"))
             service = FHIRTerminologyService(BASE_URL)
 
-            response = service.subsumes(SubsumesRequest(codeA="73211009", codeB="44054006", system=SNOMED))
-
-            assert response.outcome == "not-subsumed"
+            with pytest.raises(TerminologyServiceError):
+                service.subsumes(SubsumesRequest(codeA="73211009", codeB="44054006", system=SNOMED))
 
 
 class TestRemoteGetValueSet:
@@ -340,7 +347,7 @@ class TestRemoteGetValueSet:
             assert value_set.name == "AdministrativeGender"
             assert value_set.expansion is not None
             assert [contained.code for contained in value_set.expansion.contains] == ["male"]
-            assert requested_url(router) == f"{BASE_URL}/ValueSet?url={GENDER_VALUE_SET}"
+            assert requested_query(router) == {"url": GENDER_VALUE_SET}
 
     def test_a_version_joins_the_query(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
@@ -353,7 +360,7 @@ class TestRemoteGetValueSet:
 
             assert value_set is not None
             assert value_set.id == "vs"
-            assert requested_url(router) == f"{BASE_URL}/ValueSet?url={GENDER_VALUE_SET}&version=4.0.1"
+            assert requested_query(router) == {"url": GENDER_VALUE_SET, "version": "4.0.1"}
 
     def test_an_empty_bundle_yields_nothing(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
@@ -369,12 +376,13 @@ class TestRemoteGetValueSet:
 
             assert service.get_value_set(GENDER_VALUE_SET) is None
 
-    def test_an_unreachable_server_yields_nothing(self) -> None:
+    def test_an_unreachable_server_is_not_an_empty_one(self) -> None:
         with respx.mock(base_url=BASE_URL) as router:
             router.get("/ValueSet").mock(side_effect=httpx2.ConnectError("boom"))
             service = FHIRTerminologyService(BASE_URL)
 
-            assert service.get_value_set(GENDER_VALUE_SET) is None
+            with pytest.raises(TerminologyServiceError):
+                service.get_value_set(GENDER_VALUE_SET)
 
 
 class TestValueSetDirectoryLoading:

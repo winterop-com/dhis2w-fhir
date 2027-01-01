@@ -67,6 +67,8 @@ QUESTIONNAIRE_RESOURCE_TYPE = "Questionnaire"
 #: The directory a published package holds its resources in, and its manifest, which is no resource.
 _PACKAGE_ROOT = "package"
 _PACKAGE_MANIFESTS = frozenset({"package.json", ".index.json"})
+#: Names what the last package opened in a folder wrote there.
+_UNPACKED_RECORD = ".unpacked-package"
 
 
 class NoDhis2ConnectionError(LookupError):
@@ -126,7 +128,7 @@ class Facade(BaseModel):
     def forms(self) -> tuple[Questionnaire, ...]:
         """Every form this facade publishes."""
         entries = self.store.search(QUESTIONNAIRE_RESOURCE_TYPE, SearchQuery())
-        return tuple(Questionnaire.model_validate(entry.body) for entry in entries)
+        return tuple(Questionnaire.read_document(entry.body) for entry in entries)
 
     def synthesize(self, form: Questionnaire, *, seed: int = 1) -> QuestionnaireResponse:
         """Draw one synthetic response to a form, which is what `$generate` answers and postable as it stands."""
@@ -275,9 +277,18 @@ def _facade(
 
 
 def _unpack_guide(package: Path, root: Path) -> None:
-    """Write a published package's top-level resources where a compiled guide lives, by base name only."""
+    """Write a published package's top-level resources where a compiled guide lives, by base name only.
+
+    The names are recorded beside them, so opening another package removes what the last one wrote and
+    nothing else.
+    """
     destination = root / "ig" / COMPILED_RESOURCES_RELATIVE_PATH
     destination.mkdir(parents=True, exist_ok=True)
+    record = destination / _UNPACKED_RECORD
+    if record.is_file():
+        for name in record.read_text(encoding="utf-8").splitlines():
+            (destination / Path(name).name).unlink(missing_ok=True)
+    written: list[str] = []
     with tarfile.open(package, "r:gz") as archive:
         for member in archive.getmembers():
             parts = Path(member.name).parts
@@ -289,3 +300,5 @@ def _unpack_guide(package: Path, root: Path) -> None:
             extracted = archive.extractfile(member)
             if extracted is not None:
                 (destination / parts[1]).write_bytes(extracted.read())
+                written.append(parts[1])
+    record.write_text("\n".join(written), encoding="utf-8")

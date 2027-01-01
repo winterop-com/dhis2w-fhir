@@ -643,6 +643,7 @@ class ConversionContext(BaseModel):
         """
         if not reference:
             return None
+        reference = reference.partition("|")[0]
         direct = self.forms.get(reference)
         if direct is not None:
             return direct
