@@ -200,9 +200,8 @@ class TestToQuantityAndConcept:
         assert result.unit == "mg"
         assert result.value == Decimal("1000.0")
 
-    def test_convert_quantity_keeps_the_value_when_the_units_are_unknown(self) -> None:
-        result = conversion._convert_quantity([Quantity(value=Decimal("1"), unit="g"), "zzz"])
-        assert result == Quantity(value=Decimal("1"), unit="zzz")
+    def test_convert_quantity_to_a_unit_it_cannot_be_given_in_is_null(self) -> None:
+        assert conversion._convert_quantity([Quantity(value=Decimal("1"), unit="g"), "zzz"]) is None
 
     @pytest.mark.parametrize(
         "arguments",

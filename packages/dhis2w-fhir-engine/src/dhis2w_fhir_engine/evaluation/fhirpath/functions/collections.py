@@ -3,23 +3,14 @@
 from typing import Any
 
 from ...context import EvaluationContext
+from ...distinct import distinct_values
 from ...functions import FunctionRegistry
 
 
 @FunctionRegistry.register("distinct")
 def fn_distinct(ctx: EvaluationContext, collection: list[Any]) -> list[Any]:
     """Returns collection with duplicates removed."""
-    seen: list[Any] = []
-    for item in collection:
-        # Use custom equality check for complex types
-        found = False
-        for s in seen:
-            if _deep_equals(item, s):
-                found = True
-                break
-        if not found:
-            seen.append(item)
-    return seen
+    return distinct_values(collection, _deep_equals)
 
 
 @FunctionRegistry.register("isDistinct")

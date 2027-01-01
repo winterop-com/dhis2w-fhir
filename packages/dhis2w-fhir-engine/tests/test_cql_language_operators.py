@@ -85,7 +85,9 @@ class TestSelectors:
         }
 
     def test_instance_selector_evaluates_element_expressions(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("Quantity { value: 2 + 3 }") == {"resourceType": "Quantity", "value": 5}
+        assert evaluator.evaluate_expression("Quantity { value: 2 + 3, unit: 'mg' }") == Quantity(
+            value=Decimal(5), unit="mg"
+        )
 
 
 class TestIntervalSelectorBounds:
@@ -369,7 +371,9 @@ class TestKeywordIntervalOperators:
         assert evaluator.evaluate_expression("expand Interval[1, 5]") == [1, 2, 3, 4, 5]
 
     def test_expand_keyword_on_list_of_intervals(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("expand {Interval[1, 3]}") == [1, 2, 3]
+        assert evaluator.evaluate_expression("expand {Interval[1, 3]}") == [
+            CQLInterval(low=number, high=number) for number in (1, 2, 3)
+        ]
 
     def test_expand_keyword_on_non_interval_is_empty(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("expand 5") == []
@@ -501,7 +505,10 @@ class TestConvert:
         assert evaluator.evaluate_expression("convert 5 to 'mg'") == Quantity(value=Decimal("5"), unit="mg")
 
     def test_convert_quantity_to_unit(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("convert 5 'g' to 'mg'") == Quantity(value=Decimal("5"), unit="mg")
+        assert evaluator.evaluate_expression("convert 5 'g' to 'mg'") == Quantity(value=Decimal("5000"), unit="mg")
+
+    def test_convert_quantity_to_a_unit_of_something_else_is_null(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("convert 5 'g' to 'mL'") is None
 
 
 DURATION_CASES: list[tuple[str, int]] = [
@@ -599,33 +606,24 @@ class TestTypeTestingAndCasting:
     def test_is_type(self, evaluator: CQLEvaluator, expression: str, expected: bool) -> None:
         assert evaluator.evaluate_expression(expression) is expected
 
-    def test_as_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("1 as String") == "1"
-
-    def test_as_integer_from_numeric_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("'42' as Integer") == 42
-
-    def test_as_integer_from_non_numeric_string_is_null(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("'x' as Integer") is None
-
-    def test_as_decimal_from_numeric_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("'2.5' as Decimal") == Decimal("2.5")
-
-    @pytest.mark.parametrize("expression", ["'x' as Decimal", "'1.2.3' as Decimal", "cast 'x' as Decimal"])
-    def test_as_decimal_from_a_string_that_is_no_decimal_is_null(
-        self, evaluator: CQLEvaluator, expression: str
-    ) -> None:
-        """A cast that cannot be made answers null; it does not leak the decimal module's own error."""
+    @pytest.mark.parametrize(
+        "expression",
+        ["1 as String", "'42' as Integer", "'2.5' as Decimal", "'x' as Decimal", "'true' as Boolean", "1 as Quantity"],
+    )
+    def test_as_a_type_the_value_is_not_of_is_null(self, evaluator: CQLEvaluator, expression: str) -> None:
+        """`as` asks for a value as the type it has; `convert` is what makes one of another type."""
         assert evaluator.evaluate_expression(expression) is None
+
+    @pytest.mark.parametrize("expression", ["cast 1 as String", "cast '42' as Integer", "cast 'x' as Decimal"])
+    def test_cast_as_a_type_the_value_is_not_of_is_an_error(self, evaluator: CQLEvaluator, expression: str) -> None:
+        with pytest.raises(CQLError, match="not of type"):
+            evaluator.evaluate_expression(expression)
 
     @pytest.mark.parametrize("expression", ["ToDecimal('x')", "ToDecimal('1.2.3')"])
     def test_to_decimal_from_a_string_that_is_no_decimal_is_null(
         self, evaluator: CQLEvaluator, expression: str
     ) -> None:
         assert evaluator.evaluate_expression(expression) is None
-
-    def test_as_boolean_from_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("'true' as Boolean") is True
 
     def test_as_boolean_from_boolean(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("true as Boolean") is True
@@ -635,12 +633,6 @@ class TestTypeTestingAndCasting:
 
     def test_as_null_is_null(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("null as String") is None
-
-    def test_cast_as_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("cast 1 as String") == "1"
-
-    def test_cast_as_integer(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("cast '42' as Integer") == 42
 
     def test_cast_null_is_null(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("cast null as Integer") is None
@@ -856,8 +848,9 @@ class TestClinicalAgeFunctions:
             "CalculateAgeInDays(@2000-01-01)",
         ],
     )
-    def test_calculate_age_needs_two_arguments(self, evaluator: CQLEvaluator, expression: str) -> None:
-        assert evaluator.evaluate_expression(expression) is None
+    def test_calculate_age_without_a_date_is_the_age_today(self, evaluator: CQLEvaluator, expression: str) -> None:
+        at_today = expression.replace("(@2000-01-01)", "At(@2000-01-01, Today())")
+        assert evaluator.evaluate_expression(f"{expression} = {at_today}") is True
 
     def test_date_diff_counts_days(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("DateDiff(@2020-01-01, @2020-01-11)") == 10

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ...binding import FhirVersionBinding
 from ...ingest import ResourceInput, as_resource_dict
 from ..context import EvaluationContext, ModelProvider
 
@@ -63,6 +64,7 @@ class CQLContext(EvaluationContext):
         library_manager: "LibraryManager | None" = None,
         data_source: DataSource | None = None,
         plugin_registry: "CQLPluginRegistry | None" = None,
+        fhir_binding: FhirVersionBinding | None = None,
     ):
         """Initialize CQL evaluation context.
 
@@ -76,6 +78,7 @@ class CQLContext(EvaluationContext):
             library_manager: Manager for loading/caching libraries
             data_source: Source for retrieve operations
             plugin_registry: Optional registry for custom plugin functions
+            fhir_binding: FHIR version binding; the installed default is used when omitted
         """
         super().__init__(
             resource=resource,
@@ -83,6 +86,7 @@ class CQLContext(EvaluationContext):
             model=model,
             now=now,
             reference_resolver=reference_resolver,
+            fhir_binding=fhir_binding,
         )
 
         self._library = library
@@ -253,6 +257,7 @@ class CQLContext(EvaluationContext):
             library_manager=self._library_manager,
             data_source=self._data_source,
             plugin_registry=self._plugin_registry,
+            fhir_binding=self.fhir_binding,
         )
         child_ctx._constants = self._constants.copy()
         child_ctx._function_overrides = self._function_overrides.copy()

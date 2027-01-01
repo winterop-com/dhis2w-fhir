@@ -11,16 +11,20 @@ It walks the parse tree and evaluates expressions.
 # pyright: reportIncompatibleMethodOverride=false
 
 import contextlib
+import re
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import cmp_to_key
 from typing import TYPE_CHECKING, Any
 
 from ...generated.cql.cqlParser import cqlParser
 from ...generated.cql.cqlVisitor import cqlVisitor
+from ..distinct import distinct_values
 from ..exceptions import CQLError
 from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 from .context import CQLContext
+from .fhir_values import declared_value, point_value, system_value, temporal_from_text
 from .functions import get_registry
 from .functions.intervals import collapse_intervals
 from .library import (
@@ -37,11 +41,13 @@ from .library import (
 )
 from .points import (
     add_duration,
+    as_fhir_temporal,
     boundaries_crossed,
     compare_points,
     duration_unit,
     is_temporal,
     predecessor,
+    sort_order,
     successor,
     truncated_quotient,
     units_between,
@@ -129,24 +135,14 @@ def _member_of(resource: dict[str, Any], name: str) -> Any:
     return None
 
 
-def _is_temporal_point(value: Any) -> bool:
-    """Report whether a value is a CQL temporal point - a Date, a DateTime, or a Time."""
-    return isinstance(value, FHIRDate | FHIRDateTime | FHIRTime)
-
-
 def _temporal_shape_of(value: Any) -> Any:
     """Return the temporal value a comparison should read its partner as, or None when there is none.
 
     An interval answers with whichever endpoint carries a temporal value, so `during Interval[@2020-01-01,
     @2025-01-01]` reads its point the same way `< @2020-01-01` reads its right-hand side.
     """
-    if _is_temporal_point(value):
-        return value
-    if isinstance(value, CQLInterval):
-        for endpoint in (value.low, value.high):
-            if _is_temporal_point(endpoint):
-                return endpoint
-    return None
+    candidates = (value.low, value.high) if isinstance(value, CQLInterval) else (value,)
+    return next((candidate for candidate in candidates if is_temporal(candidate)), None)
 
 
 def _read_as_temporal(text: str, alongside: Any) -> FHIRDate | FHIRDateTime | FHIRTime | None:
@@ -181,8 +177,11 @@ def _coerce_temporal_operands(left: Any, right: Any, operator_text: str, refuse:
     of a temporal comparison; the string is read as the same temporal kind as the other side, exactly as
     an explicit `ToDate` would read it.
 
+    A FHIR element - a Period, a Quantity, a CodeableConcept - is read as the CQL value it stands for, and two
+    strings that both state a full date are read as dates.
+
     What is coerced: a string that parses as a FHIR date, dateTime, or time, and only when the operand
-    facing it is a temporal point or an interval of temporal points. Two strings are left alone, a string
+    facing it is a temporal point or an interval of temporal points. Other strings are left alone, a string
     facing a number is left alone, and a string facing a temporal that does not parse as one - `P.id <
     @1980-01-01` - refuses with a CQLError naming the string, because answering false there would report
     an ordering the data never stated.
@@ -194,6 +193,11 @@ def _coerce_temporal_operands(left: Any, right: Any, operator_text: str, refuse:
         refuse: Raise on a non-temporal string facing a temporal; when False, hand the operands back
             unchanged so an operator with its own defined answer for a type mismatch keeps it.
     """
+    left, right = system_value(left), system_value(right)
+    if isinstance(left, str) and isinstance(right, str):
+        read = temporal_from_text(left), temporal_from_text(right)
+        full = min(len(left), len(right)) >= len("2020-01-01") and None not in read
+        return read if full else (left, right)
     left_shape = _temporal_shape_of(right) if isinstance(left, str) else None
     right_shape = _temporal_shape_of(left) if isinstance(right, str) else None
 
@@ -214,6 +218,21 @@ def _coerce_temporal_operands(left: Any, right: Any, operator_text: str, refuse:
         right = read
 
     return left, right
+
+
+#: The types whose values a document holds as text, by name.
+_TEMPORAL_TYPES: dict[str, type | tuple[type, ...]] = {
+    "date": FHIRDate,
+    "datetime": FHIRDateTime,
+    "instant": FHIRDateTime,
+    "time": FHIRTime,
+}
+
+#: The types `is` can tell a value of from a value of another.
+_NAMED_TYPES: frozenset[str] = frozenset(
+    {"integer", "decimal", "string", "boolean", "quantity", "code", "concept", "ratio", "any", "period", "coding"}
+    | {"codeableconcept", *_TEMPORAL_TYPES}
+)
 
 
 class CQLEvaluatorVisitor(cqlVisitor):
@@ -646,6 +665,8 @@ class CQLEvaluatorVisitor(cqlVisitor):
         low = self.visit(expressions[0]) if len(expressions) > 0 else None
         high = self.visit(expressions[1]) if len(expressions) > 1 else None
 
+        low, high = point_value(low), point_value(high)
+
         # In CQL, Interval[null, null] evaluates to null
         if low is None and high is None:
             return None
@@ -689,15 +710,15 @@ class CQLEvaluatorVisitor(cqlVisitor):
             elements[name] = value
         return CQLTuple(elements=elements)
 
-    def visitInstanceSelectorTerm(self, ctx: cqlParser.InstanceSelectorTermContext) -> dict[str, Any]:
+    def visitInstanceSelectorTerm(self, ctx: cqlParser.InstanceSelectorTermContext) -> Any:
         """Visit instance selector term."""
-        instance: dict[str, Any] = self.visit(ctx.instanceSelector())
-        return instance
+        return self.visit(ctx.instanceSelector())
 
-    def visitInstanceSelector(self, ctx: cqlParser.InstanceSelectorContext) -> dict[str, Any]:
+    def visitInstanceSelector(self, ctx: cqlParser.InstanceSelectorContext) -> Any:
         """Visit instance selector (TypeName { field1: value1, ... }).
 
-        Creates a dictionary representing a FHIR resource or other typed instance.
+        Creates a dictionary representing a FHIR resource or other typed instance, and CQL's own value for a
+        type of its own.
         The type name is stored in 'resourceType' for FHIR resources.
         """
         # Get the type name
@@ -715,6 +736,15 @@ class CQLEvaluatorVisitor(cqlVisitor):
                 value = self.visit(element.expression())
                 instance[name] = value
 
+        # `Quantity`, `Code` and `Concept` without a model name are CQL's own types
+        system_type = type_name.removeprefix("System.").strip('"')
+        if system_type == "Quantity":
+            return system_value(instance) if instance.get("value") is not None else None
+        if system_type == "Code":
+            return system_value(instance) if instance.get("code") is not None else None
+        if system_type == "Concept":
+            codes = [system_value(code) for code in instance.get("codes") or [] if code is not None]
+            return CQLConcept(codes=tuple(codes), display=instance.get("display"))
         return instance
 
     def visitCodeSelectorTerm(self, ctx: cqlParser.CodeSelectorTermContext) -> CQLCode:
@@ -851,7 +881,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if op == "-":
             self._in_negation = True
         try:
-            value = self.visit(ctx.expressionTerm())
+            value = system_value(self.visit(ctx.expressionTerm()))
         finally:
             self._in_negation = old_in_negation
 
@@ -860,7 +890,9 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         if op == "-":
             if isinstance(value, Quantity):
-                return Quantity(value=-value.value, unit=value.unit)
+                return Quantity(value=value.value.copy_negate(), unit=value.unit)
+            if isinstance(value, Decimal):
+                return value.copy_negate()
             return -value
         return value
 
@@ -931,6 +963,10 @@ class CQLEvaluatorVisitor(cqlVisitor):
         right = self.visit(ctx.expression(1))
         op = _node_text(ctx.getChild(1))
 
+        # Two elements of a document compare as they are written; one opposite a CQL value is read as one
+        if not (isinstance(left, dict) and isinstance(right, dict)):
+            left, right = self._alike(left, right)
+
         # Equivalent operator (~) handles nulls specially
         if op == "~":
             # Use _equivalent which handles null ~ null = true in lists
@@ -945,7 +981,8 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         # Equality already answers false for a type mismatch, so a string that is not a temporal keeps
         # that answer rather than becoming a refusal; only a date-shaped string is read as a temporal.
-        left, right = _coerce_temporal_operands(left, right, op, refuse=False)
+        if not isinstance(left, dict) and not isinstance(right, dict):
+            left, right = _coerce_temporal_operands(left, right, op, refuse=False)
 
         if op == "=":
             return self._equals(left, right)
@@ -954,6 +991,20 @@ class CQLEvaluatorVisitor(cqlVisitor):
             return not result if result is not None else None
 
         return None
+
+    @staticmethod
+    def _alike(left: Any, right: Any) -> tuple[Any, Any]:
+        """Read a FHIR element as a CQL value where the other operand is one, a Code as a Concept beside one."""
+        kinds = (Quantity, CQLInterval, CQLCode, CQLConcept)
+        if isinstance(left, kinds):
+            right = system_value(right)
+        elif isinstance(right, kinds):
+            left = system_value(left)
+        if isinstance(left, CQLConcept) and isinstance(right, CQLCode):
+            right = CQLConcept(codes=(right,))
+        elif isinstance(right, CQLConcept) and isinstance(left, CQLCode):
+            left = CQLConcept(codes=(left,))
+        return left, right
 
     def visitInequalityExpression(self, ctx: cqlParser.InequalityExpressionContext) -> bool | None:
         """Visit inequality expression (<, <=, >, >=)."""
@@ -981,52 +1032,25 @@ class CQLEvaluatorVisitor(cqlVisitor):
             return None
         return {"<": compared < 0, "<=": compared <= 0, ">": compared > 0, ">=": compared >= 0}[op]
 
-    def _compare_interval_to_scalar(self, interval: CQLInterval, scalar: Any, op: str) -> bool | None:
-        """Compare an uncertainty interval to a scalar value.
+    @staticmethod
+    def _compare_interval_to_scalar(interval: CQLInterval[Any], scalar: Any, op: str) -> bool | None:
+        """Compare a value known only to be in an interval with one that is known.
 
-        Returns:
-            True if all values in the interval satisfy the comparison
-            False if no values in the interval satisfy the comparison
-            None if some values satisfy and some don't (uncertain)
+        True where every value of the interval satisfies the comparison, False where none does, and null where
+        it depends on which one it is. A bound that is not stated limits nothing.
         """
-        low = interval.low
-        high = interval.high
-
-        if low is None or high is None:
-            return None
-
-        if op == ">":
-            # Interval > scalar: True if low > scalar (all values greater)
-            if low > scalar:
-                return True
-            # False if high <= scalar (no values greater)
-            if high <= scalar:
-                return False
-            return None
-        elif op == ">=":
-            if low >= scalar:
-                return True
-            if high < scalar:
-                return False
-            return None
-        elif op == "<":
-            if high < scalar:
-                return True
-            if low >= scalar:
-                return False
-            return None
-        elif op == "<=":
-            if high <= scalar:
-                return True
-            if low > scalar:
-                return False
-            return None
-
-        return None
-
-    # =========================================================================
-    # Conditional Expressions
-    # =========================================================================
+        low = None if interval.low is None else compare_points(interval.low, scalar, decimal_seconds=True)
+        high = None if interval.high is None else compare_points(interval.high, scalar, decimal_seconds=True)
+        above = low is not None and (low > 0 or (low == 0 and not interval.low_closed))
+        below = high is not None and (high < 0 or (high == 0 and not interval.high_closed))
+        at_least, at_most = low is not None and low >= 0, high is not None and high <= 0
+        holds, fails = {
+            ">": (above, at_most),
+            ">=": (at_least, below),
+            "<": (below, at_least),
+            "<=": (at_most, above),
+        }[op]
+        return True if holds else False if fails else None
 
     def visitIfThenElseExpressionTerm(self, ctx: cqlParser.IfThenElseExpressionTermContext) -> Any:
         """Visit if-then-else expression."""
@@ -1310,7 +1334,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         """Visit cast expression."""
         value = self.visit(ctx.expression())
         type_name = _node_text(ctx.typeSpecifier())
-        return self._cast_type(value, type_name)
+        return self._cast_type(value, type_name, strict=True)
 
     # =========================================================================
     # Query Expressions
@@ -1513,11 +1537,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
     def _distinct_values(self, values: list[Any]) -> list[Any]:
         """Drop duplicates using CQL equality, counting nulls equal to one another."""
-        kept: list[Any] = []
-        for value in values:
-            if not any(self._same_value(value, seen) for seen in kept):
-                kept.append(value)
-        return kept
+        return distinct_values(values, self._same_value)
 
     def _same_value(self, left: Any, right: Any) -> bool:
         """Answer whether two values are the same value for de-duplication.
@@ -1532,51 +1552,29 @@ class CQLEvaluatorVisitor(cqlVisitor):
         return self._equals(left, right) is True
 
     def _apply_sort_clause(self, results: list[Any], ctx: cqlParser.SortClauseContext) -> list[Any]:
-        """Apply sort clause to order results."""
+        """Apply sort clause to order results.
+
+        Raises:
+            CQLError: Two of the keys have no order between them, so neither has the result.
+        """
         sort_items = _rule_contexts(ctx.sortByItem())
-
-        # Check for simple sort direction (sort asc / sort desc)
         if not sort_items:
-            direction = ctx.sortDirection()
-            if direction:
-                dir_text = _node_text(direction).lower()
-                reverse = dir_text in ("desc", "descending")
-                try:
-                    # Filter out None values for sorting, then sort
-                    non_none = [r for r in results if r is not None]
-                    none_count = len(results) - len(non_none)
-                    sorted_results = sorted(non_none, reverse=reverse)
-                    # Add None values at the end
-                    return sorted_results + [None] * none_count
-                except TypeError:
-                    pass  # Keep original order if not sortable
-            return results
-
-        # Complex sort with sortByItem, applied last item first so an earlier item wins the tie
+            return self._ordered(results, results, ctx.sortDirection())
+        # Applied last item first, so an earlier item wins the tie
         for sort_item in reversed(sort_items):
-            direction = sort_item.sortDirection()
-            dir_text = _node_text(direction).lower() if direction else "asc"
-            reverse = dir_text in ("desc", "descending")
-
             expr = sort_item.expressionTerm()
-            if expr:
-                results = self._sort_by_expression(results, expr, reverse)
-            else:
-                # Sort by natural order
-                with contextlib.suppress(TypeError):
-                    results = sorted(results, reverse=reverse)
-
+            keys = [self._sort_key_for(expr, item) for item in results] if expr else results
+            results = self._ordered(results, keys, sort_item.sortDirection())
         return results
 
-    def _sort_by_expression(self, results: list[Any], expr: Any, reverse: bool) -> list[Any]:
-        """Order results by an expression evaluated against each element, keeping nulls last."""
-        keyed = [(self._sort_key_for(expr, item), item) for item in results]
-        ranked = [(key, item) for key, item in keyed if key is not None]
+    @staticmethod
+    def _ordered(results: list[Any], keys: list[Any], direction: Any) -> list[Any]:
+        """Order results by a key for each, keeping nulls last. Keys nothing decides between keep their order."""
+        descending = direction is not None and _node_text(direction).lower() in ("desc", "descending")
+        keyed = [(point_value(key), item) for key, item in zip(keys, results, strict=True)]
+        ranked = [pair for pair in keyed if pair[0] is not None]
         unranked = [item for key, item in keyed if key is None]
-        try:
-            ranked.sort(key=lambda pair: pair[0], reverse=reverse)
-        except TypeError:
-            return results  # Keep original order when the keys do not compare
+        ranked.sort(key=cmp_to_key(lambda left, right: sort_order(left[0], right[0])), reverse=descending)
         return [item for _, item in ranked] + unranked
 
     def _sort_key_for(self, expr: Any, item: Any) -> Any:
@@ -1601,7 +1599,10 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if isinstance(item, CQLTuple):
             return dict(item.elements)
         if isinstance(item, dict):
-            return {str(name): value for name, value in item.items()}
+            choices = {name: _member_of(item, name) for name in _CHOICE_ELEMENT_NAMES}
+            return {name: value for name, value in choices.items() if value is not None} | {
+                str(name): value for name, value in item.items()
+            }
         return {}
 
     def _apply_inclusion_clause(
@@ -1803,19 +1804,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if code_path_ctx:
             code_path = self._get_identifier_text(code_path_ctx)
         else:
-            # Use default code paths for common resource types
-            default_code_paths = {
-                "Condition": "code",
-                "Observation": "code",
-                "Procedure": "code",
-                "MedicationRequest": "medication.concept",
-                "MedicationStatement": "medication.concept",
-                "AllergyIntolerance": "code",
-                "DiagnosticReport": "code",
-                "Immunization": "vaccineCode",
-                "CarePlan": "category",
-            }
-            code_path = default_code_paths.get(resource_type)
+            code_path = self.context.fhir_binding.primary_code_paths.get(resource_type)
 
         # Get terminology filter if present
         terminology = ctx.terminology() if hasattr(ctx, "terminology") else None
@@ -1838,6 +1827,16 @@ class CQLEvaluatorVisitor(cqlVisitor):
                         )
                     if code_value:
                         codes = code_value if isinstance(code_value, list) else [code_value]
+
+        if terminology:
+            if code_path is None:
+                raise CQLError(
+                    f"the retrieve [{resource_type}: ...] filters on a code, and {resource_type} has no element "
+                    f"that is filtered by default - name one, as in [{resource_type}: code in ...]"
+                )
+            if valueset is None and not codes:
+                # A terminology that names no code is one nothing matches
+                return []
 
         # Use data source if available
         if self.context.data_source:
@@ -1936,8 +1935,10 @@ class CQLEvaluatorVisitor(cqlVisitor):
             right = [right]
 
         if op == "union":
-            # Union concatenates lists, preserving duplicates
-            return list(left) + list(right)
+            # The official suite keeps an equal value from each side. A resource both sides reach is one thing.
+            return list(left) + [
+                item for item in right if not (isinstance(item, dict) and "resourceType" in item and item in left)
+            ]
         elif op == "intersect":
             return [item for item in left if item in right]
         elif op == "except":
@@ -2050,8 +2051,8 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if len(terms) < 2:
             return None
 
-        start = self.visit(terms[0])
-        end = self.visit(terms[1])
+        start = point_value(self.visit(terms[0]))
+        end = point_value(self.visit(terms[1]))
 
         if start is None or end is None:
             return None
@@ -2075,8 +2076,8 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if len(terms) < 2:
             return None
 
-        start = self.visit(terms[0])
-        end = self.visit(terms[1])
+        start = point_value(self.visit(terms[0]))
+        end = point_value(self.visit(terms[1]))
 
         if start is None or end is None:
             return None
@@ -2086,7 +2087,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
     def visitTimeUnitExpressionTerm(self, ctx: cqlParser.TimeUnitExpressionTermContext) -> Any:
         """Visit time unit expression (year from X, month from X, date from X, time from X, etc.)."""
         expr = ctx.expressionTerm()
-        value = self.visit(expr)
+        value = point_value(self.visit(expr))
 
         if value is None:
             return None
@@ -2145,7 +2146,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
     def visitWidthExpressionTerm(self, ctx: cqlParser.WidthExpressionTermContext) -> Any:
         """Visit width of expression (width of Interval)."""
         expr = ctx.expressionTerm()
-        interval = self.visit(expr)
+        interval = system_value(self.visit(expr))
 
         if isinstance(interval, CQLInterval):
             return interval.width()
@@ -2157,7 +2158,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         boundary = _node_text(ctx.getChild(0)).lower()
         # Get the expression (the interval)
         expr = ctx.expressionTerm()
-        value = self.visit(expr)
+        value = system_value(self.visit(expr))
 
         if value is None:
             return None
@@ -2205,7 +2206,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
                     result = []
                     for item in value:
                         if isinstance(item, CQLInterval):
-                            result.extend(self._expand_interval(item, per))
+                            result.extend(self._expand_to_intervals(item, per))
                     return result
 
                 # Handle single interval
@@ -2344,6 +2345,25 @@ class CQLEvaluatorVisitor(cqlVisitor):
             self.context.library = old_context_library
             self.context.end_evaluation(cache_key)
 
+    def _overload(self, library: CQLLibrary, name: str, args: list[Any]) -> FunctionDefinition | None:
+        """Return the function of a library a call means: the one that takes these types, or the first of its arity.
+
+        Raises:
+            CQLError: The library defines the function, and no definition takes this many arguments.
+        """
+        defined = library.functions.get(name)
+        if not defined:
+            return None
+        fitting = [function for function in defined if len(function.parameters) == len(args)]
+        if not fitting:
+            counts = " or ".join(str(len(function.parameters)) for function in defined)
+            raise CQLError(f"The function {name} takes {counts} arguments, not {len(args)}")
+        for function in fitting:
+            types = [type_name for _, type_name in function.parameters]
+            if all(arg is None or self._check_type(arg, type_name) for arg, type_name in zip(args, types, strict=True)):
+                return function
+        return fitting[0]
+
     def _call_library_function(self, library: CQLLibrary, name: str, args: list[Any]) -> Any:
         """Call a function from an external library.
 
@@ -2356,7 +2376,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
             The function result
         """
         # Check if the function exists in the external library
-        func = library.get_function(name, len(args))
+        func = self._overload(library, name, args)
         if func and func.body_tree:
             # Save current library and switch to external library
             old_library = self._library
@@ -2384,7 +2404,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         """
         # Check for user-defined functions
         if self._library:
-            func = self._library.get_function(name, len(args))
+            func = self._overload(self._library, name, args)
             if func:
                 if func.body_tree:
                     # Regular user-defined function with a body
@@ -2419,8 +2439,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         self.context = child_ctx
 
         try:
-            result = self.visit(func.body_tree)
-            return result
+            return declared_value(self.visit(func.body_tree), func.return_type)
         finally:
             self.context = old_ctx
 
@@ -2572,25 +2591,17 @@ class CQLEvaluatorVisitor(cqlVisitor):
                     return self._calculate_age_in_months(birthdate, as_of)
             return None
 
-        if name_lower == "calculateageinyears":
-            if len(args) >= 2:
-                return self._calculate_age_in_years(args[0], args[1])
-            return None
+        if name_lower in ("calculateageinyears", "calculateageinyearsat"):
+            return self._age(args, "years")
 
-        if name_lower == "calculateageinmonths":
-            if len(args) >= 2:
-                return self._calculate_age_in_months(args[0], args[1])
-            return None
+        if name_lower in ("calculateageinmonths", "calculateageinmonthsat"):
+            return self._age(args, "months")
 
-        if name_lower == "calculateageinweeks":
-            if len(args) >= 2:
-                return self._calculate_age_in_weeks(args[0], args[1])
-            return None
+        if name_lower in ("calculateageinweeks", "calculateageinweeksat"):
+            return self._age(args, "weeks")
 
-        if name_lower == "calculateageindays":
-            if len(args) >= 2:
-                return self._calculate_age_in_days(args[0], args[1])
-            return None
+        if name_lower in ("calculateageindays", "calculateageindaysat"):
+            return self._age(args, "days")
 
         # Code/Terminology functions (need CQL type constructors)
         if name_lower == "tocode":
@@ -2662,6 +2673,9 @@ class CQLEvaluatorVisitor(cqlVisitor):
     # Arithmetic helpers
     def _add(self, left: Any, right: Any) -> Any:
         """Add two values."""
+        left, right = system_value(left), system_value(right)
+        if isinstance(right, Quantity):
+            left = point_value(left)
         # Uncertainty interval arithmetic: Interval[a, b] + Interval[c, d] = Interval[a+c, b+d]
         if (
             isinstance(left, CQLInterval)
@@ -2706,6 +2720,9 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
     def _subtract(self, left: Any, right: Any) -> Any:
         """Subtract two values."""
+        left, right = system_value(left), system_value(right)
+        if isinstance(right, Quantity):
+            left = point_value(left)
         # Uncertainty interval arithmetic: Interval[a, b] - Interval[c, d] = Interval[a-d, b-c]
         if (
             isinstance(left, CQLInterval)
@@ -2757,6 +2774,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
     def _multiply(self, left: Any, right: Any) -> Any:
         """Multiply two values."""
+        left, right = system_value(left), system_value(right)
         # Uncertainty interval arithmetic: Interval[a,b] * Interval[c,d] = Interval[min(ac,ad,bc,bd), max(...)]
         if (
             isinstance(left, CQLInterval)
@@ -2803,6 +2821,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         Per CQL spec: Division is limited to 8 decimal places.
         """
+        left, right = system_value(left), system_value(right)
         if right == 0:
             return None
         if isinstance(left, Quantity) and isinstance(right, (int, float, Decimal)):
@@ -2920,6 +2939,9 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if isinstance(left, CQLInterval) and isinstance(right, CQLInterval):
             return left.same_as(right)
 
+        if isinstance(left, CQLConcept) and isinstance(right, CQLConcept) and 1 in (len(left.codes), len(right.codes)):
+            return any(mine == theirs for mine in left.codes for theirs in right.codes)
+
         # Handle Code
         if isinstance(left, CQLCode) and isinstance(right, CQLCode):
             return left.equivalent(right)
@@ -2965,6 +2987,9 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if isinstance(left, Quantity) or is_temporal(left):
             return self._equals(left, right) is True
 
+        if isinstance(left, CQLConcept) and isinstance(right, CQLConcept):
+            return any(mine == theirs for mine in left.codes for theirs in right.codes)
+
         # Handle Code
         if isinstance(left, CQLCode) and isinstance(right, CQLCode):
             return left.equivalent(right)
@@ -2982,63 +3007,71 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
     # Type checking helpers
     def _check_type(self, value: Any, type_name: str) -> bool:
-        """Check if value is of the given type."""
-        type_lower = type_name.lower()
-
+        """Report whether a value is of a type, a FHIR element being of the type it stands for."""
         if value is None:
             return False
+        full_name = type_name.replace('"', "")
+        name = full_name.lower().removeprefix("system.").removeprefix("fhir.")
+        generic = re.fullmatch(r"(list|interval)<(.+)>", name)
+        if generic is not None:
+            kind, of = generic.groups()
+            value = system_value(value)
+            if kind == "list":
+                return isinstance(value, list) and all(item is None or self._check_type(item, of) for item in value)
+            return isinstance(value, CQLInterval) and all(
+                bound is None or self._check_type(bound, of) for bound in (value.low, value.high)
+            )
+        if isinstance(value, dict):
+            resource_type = value.get("resourceType")
+            if resource_type is not None and str(resource_type).lower().removeprefix("fhir.") == name:
+                return True
+            value = system_value(value)
+            if name == "period":
+                return isinstance(value, CQLInterval) and is_temporal(_temporal_shape_of(value))
+            if name in ("coding", "codeableconcept"):
+                return isinstance(value, CQLCode if name == "coding" else CQLConcept)
+        # Text in a document that states a date is one to a date type, and a string to a string type
+        read = temporal_from_text(value) if isinstance(value, str) and name in _TEMPORAL_TYPES else value
+        kinds: dict[str, type | tuple[type, ...]] = {
+            **_TEMPORAL_TYPES,
+            "integer": int,
+            "decimal": (Decimal, float),
+            "string": str,
+            "boolean": bool,
+            "quantity": Quantity,
+            "code": CQLCode,
+            "concept": CQLConcept,
+            "ratio": CQLRatio,
+            "any": object,
+        }
+        expected = kinds.get(name)
+        if expected is None or (isinstance(read, bool) and name not in ("boolean", "any")):
+            return False
+        return isinstance(read, expected)
 
-        if type_lower in ("boolean", "system.boolean"):
-            return isinstance(value, bool)
-        if type_lower in ("integer", "system.integer"):
-            return isinstance(value, int) and not isinstance(value, bool)
-        if type_lower in ("decimal", "system.decimal"):
-            return isinstance(value, Decimal | float)
-        if type_lower in ("string", "system.string"):
-            return isinstance(value, str)
-        if type_lower in ("date", "system.date"):
-            return isinstance(value, FHIRDate)
-        if type_lower in ("datetime", "system.datetime"):
-            return isinstance(value, FHIRDateTime)
-        if type_lower in ("time", "system.time"):
-            return isinstance(value, FHIRTime)
-        if type_lower in ("quantity", "system.quantity"):
-            return isinstance(value, Quantity)
-        if type_lower in ("code", "system.code"):
-            return isinstance(value, CQLCode)
-        if type_lower in ("concept", "system.concept"):
-            return isinstance(value, CQLConcept)
+    def _cast_type(self, value: Any, type_name: str, strict: bool = False) -> Any:
+        """Return a value as a type it is of: `as` tests a type and never converts to it.
 
-        return False
-
-    def _cast_type(self, value: Any, type_name: str) -> Any:
-        """Cast value to the given type."""
+        A value of another type is null, or with `cast` an error. An element whose type a document does not
+        say, such as a Reference, is returned as it is.
+        """
         if value is None:
             return None
-
-        type_lower = type_name.lower()
-
-        if type_lower in ("string", "system.string"):
-            return str(value)
-        if type_lower in ("integer", "system.integer"):
-            try:
-                return int(value)
-            except (ValueError, TypeError):
-                return None
-        if type_lower in ("decimal", "system.decimal"):
-            try:
-                return Decimal(str(value))
-            except (ValueError, TypeError, InvalidOperation):
-                # A cast that cannot be made answers null, per CQL's `as` semantics.
-                return None
-        if type_lower in ("boolean", "system.boolean"):
-            if isinstance(value, bool):
-                return value
-            if isinstance(value, str):
-                return value.lower() in ("true", "t", "yes", "y", "1")
-            return None
-
-        return value
+        name = type_name.replace('"', "").lower().removeprefix("system.").removeprefix("fhir.")
+        if self._check_type(value, type_name):
+            if isinstance(value, str) and name in _TEMPORAL_TYPES:
+                return temporal_from_text(value)
+            return system_value(value) if name in ("quantity", "code", "concept") else value
+        if name == "decimal" and isinstance(value, int) and not isinstance(value, bool):
+            return Decimal(value)
+        known = name in _NAMED_TYPES or name.startswith(("list<", "interval<"))
+        if not known and not (isinstance(value, dict) and "resourceType" in value):
+            return value
+        if isinstance(value, dict) and name in ("resource", "domainresource", "element"):
+            return value
+        if strict:
+            raise CQLError(f"cast: the value is not of type {type_name}")
+        return None
 
     # =========================================================================
     # Phase 3: Date/Time Helpers
@@ -3144,6 +3177,16 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         delta = ref - birth
         return delta.days
+
+    def _age(self, args: list[Any], unit: str) -> Any:
+        """Return the age a birth date gives at a date, which is today where the call names none."""
+        born, at = point_value(args[0]) if args else None, point_value(args[1]) if len(args) > 1 else self._get_now()
+        if born is None or at is None:
+            return None
+        if isinstance(as_fhir_temporal(born), FHIRDate):
+            at = as_fhir_temporal(at)
+            at = FHIRDate(year=at.year, month=at.month, day=at.day)
+        return self._distance(born, at, unit, units_between)
 
     def _distance(
         self, start: Any, end: Any, unit: str, count: Callable[[Any, Any, str], int]
@@ -3487,7 +3530,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
     def visitPointExtractorExpressionTerm(self, ctx: cqlParser.PointExtractorExpressionTermContext) -> Any:
         """Visit point extractor expression (point from Interval)."""
         expr = ctx.expressionTerm()
-        value = self.visit(expr)
+        value = system_value(self.visit(expr))
 
         if isinstance(value, CQLInterval):
             return _point_from(value)
@@ -3504,7 +3547,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
     def visitConversionExpressionTerm(self, ctx: cqlParser.ConversionExpressionTermContext) -> Any:
         """Visit conversion expression (convert X to Y)."""
         expr = ctx.expression()
-        value = self.visit(expr)
+        value = system_value(self.visit(expr))
 
         if value is None:
             return None
@@ -3522,8 +3565,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
             # Unit conversion for quantities
             unit_text = self._unquote_string(unit.getText())
             if isinstance(value, Quantity):
-                # For now, just change the unit (proper conversion would need unit tables)
-                return Quantity(value=value.value, unit=unit_text)
+                return value.converted_to(unit_text)
             elif isinstance(value, (int, float, Decimal)):
                 return Quantity(value=Decimal(str(value)), unit=unit_text)
 
@@ -3647,7 +3689,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         # Get the precision (pluralDateTimePrecision)
         precision = _node_text(ctx.pluralDateTimePrecision()).lower()
         expr = ctx.expressionTerm()
-        interval = self.visit(expr)
+        interval = system_value(self.visit(expr))
 
         if not isinstance(interval, CQLInterval):
             return None
@@ -3660,7 +3702,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         # Get the precision
         precision = _node_text(ctx.pluralDateTimePrecision()).lower()
         expr = ctx.expressionTerm()
-        interval = self.visit(expr)
+        interval = system_value(self.visit(expr))
 
         if not isinstance(interval, CQLInterval):
             return None
@@ -3719,6 +3761,20 @@ class CQLEvaluatorVisitor(cqlVisitor):
         elif type_name == "quantity":
             return Quantity(value=Decimal("9999999999999999999999999999.99999999"), unit="1")
         return None
+
+    def _expand_to_intervals(self, interval: CQLInterval[Any], per: Any) -> list[CQLInterval[Any]]:
+        """Expand one interval of a list into the intervals of one step each that fit in it."""
+        first, last = interval.first_point(), interval.last_point()
+        step = 1 if per is None else per.value if isinstance(per, Quantity) else per
+        if not (isinstance(first, int) and isinstance(last, int)) or step != int(step):
+            return [
+                item if isinstance(item, CQLInterval) else CQLInterval(low=item, high=item)
+                for item in self._expand_interval(interval, per)
+            ]
+        size = int(step)
+        if size < 1:
+            return []
+        return [CQLInterval(low=low, high=low + size - 1) for low in range(first, last - size + 2, size)]
 
     def _expand_interval(self, interval: CQLInterval[Any], per: Any = None) -> list[Any]:
         """Expand an interval into a list of points or unit intervals."""

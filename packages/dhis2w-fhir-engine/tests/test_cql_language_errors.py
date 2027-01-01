@@ -234,21 +234,12 @@ class TestUnresolvedNames:
         """)
         assert evaluator.evaluate_definition("Uses") is None
 
-    def test_a_user_function_called_with_too_few_arguments(self, evaluator: CQLEvaluator) -> None:
-        evaluator.compile("""
-            library Arity version '1.0'
-            define function Add(a Integer, b Integer): a + b
-            define TooFew: Add(1)
-        """)
-        assert evaluator.evaluate_definition("TooFew") is None
-
-    def test_a_user_function_called_with_extra_arguments_ignores_them(self, evaluator: CQLEvaluator) -> None:
-        evaluator.compile("""
-            library Arity version '1.0'
-            define function Add(a Integer, b Integer): a + b
-            define TooMany: Add(1, 2, 3)
-        """)
-        assert evaluator.evaluate_definition("TooMany") == 3
+    @pytest.mark.parametrize("call", ["Add(1)", "Add(1, 2, 3)"])
+    def test_a_user_function_called_with_another_number_of_arguments_is_an_error(self, call: str) -> None:
+        evaluator = CQLEvaluator()
+        evaluator.compile("library L define function Add(a Integer, b Integer): a + b")
+        with pytest.raises(CQLError, match="takes 2 arguments"):
+            evaluator.evaluate_expression(call)
 
     def test_a_qualified_call_into_a_library_that_lacks_the_function(self, evaluator: CQLEvaluator) -> None:
         from dhis2w_fhir_engine.evaluation.cql import InMemoryLibraryResolver

@@ -319,9 +319,6 @@ def _convert_quantity(args: list[Any]) -> Quantity | None:
             if converted_value is not None:
                 return Quantity(value=Decimal(str(converted_value)), unit=target_unit_str)
 
-            # Fallback: if conversion fails, just change the unit (for compatibility)
-            return Quantity(value=quantity.value, unit=target_unit_str)
-
     return None
 
 

@@ -356,12 +356,12 @@ class TestInMemoryRetrieve:
         assert [r["id"] for r in data_source.retrieve("Observation", context=context)] == ["o1"]
         assert [r["id"] for r in data_source.retrieve("Immunization", context=context)] == ["i1"]
 
-    def test_patient_context_does_not_scope_the_patient_type_itself(self) -> None:
+    def test_patient_context_answers_the_patient_type_with_that_patient(self) -> None:
         data_source = InMemoryDataSource()
         data_source.add_resources([{"resourceType": "Patient", "id": "p1"}, {"resourceType": "Patient", "id": "p2"}])
         context = PatientContext(resource={"resourceType": "Patient", "id": "p1"})
 
-        assert [r["id"] for r in data_source.retrieve("Patient", context=context)] == ["p1", "p2"]
+        assert [r["id"] for r in data_source.retrieve("Patient", context=context)] == ["p1"]
 
     def test_a_resource_type_with_no_patient_path_falls_back_to_the_default_paths(self) -> None:
         data_source = InMemoryDataSource()

@@ -35,6 +35,10 @@ class FhirVersionBinding(BaseModel):
         default=(),
         description="Patient reference paths tried for resource types with no specific entry.",
     )
+    primary_code_paths: dict[str, str] = Field(
+        default_factory=dict,
+        description="Per resource type, the element a CQL retrieve filters on when it names only a terminology.",
+    )
     profile_base_urls: dict[str, str] = Field(
         default_factory=dict,
         description="Per resource type, the canonical base StructureDefinition URL used by conformsTo().",

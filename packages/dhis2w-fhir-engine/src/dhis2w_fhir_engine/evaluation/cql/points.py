@@ -202,6 +202,22 @@ def _in_range(year: int) -> int:
     return year
 
 
+def sort_order(left: Any, right: Any) -> int:
+    """Return how two sort keys are ordered: as they compare, and the less precise first where they do not.
+
+    Raises:
+        CQLError: The two are of types with no order between them.
+    """
+    order = compare_points(left, right, decimal_seconds=True)
+    if order is not None:
+        return order
+    if is_temporal(left) and is_temporal(right):
+        return sum(part is not None for part in components_of(left)) - sum(
+            part is not None for part in components_of(right)
+        )
+    return 0
+
+
 def add_duration(value: Any, amount: int | Decimal, unit: str) -> Any:
     """Add a duration to a temporal point, keeping the precision the point is stated to.
 

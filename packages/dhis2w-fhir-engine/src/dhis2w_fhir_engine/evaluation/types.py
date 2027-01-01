@@ -81,6 +81,11 @@ class Quantity(BaseModel):
             return None
         return None if converted is None else (self.value, Decimal(str(converted)))
 
+    def converted_to(self, unit: str) -> "Quantity | None":
+        """Return the same amount in another unit, or None when the unit measures something else."""
+        magnitudes = Quantity(value=Decimal(1), unit=unit).comparable_with(self)
+        return None if magnitudes is None else Quantity(value=magnitudes[1], unit=unit)
+
     def combined_with(self, other: "Quantity", sign: int = 1) -> "Quantity | None":
         """Add another quantity, or with a `sign` of -1 take it away, in the finer unit of the two.
 
