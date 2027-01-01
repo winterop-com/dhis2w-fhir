@@ -55,8 +55,8 @@ from dhis2w_fhir_engine.facade.evaluation import (
     InlineResourceContext,
     RegisteredEntityContext,
     StoredResourceContext,
-    evaluate_source,
 )
+from dhis2w_fhir_engine.facade.evaluation_worker import evaluate_within_limits
 from dhis2w_fhir_engine.facade.refusals import (
     NoPublishedSubjectTypeError,
     NotFoundError,
@@ -110,7 +110,7 @@ async def evaluate_expression(request: Request, asked: EvaluationRequest) -> Eva
     serving - including the capture that is trying to post a receipt.
     """
     subject = await evaluation_subject(request, asked.context)
-    return await run_in_threadpool(evaluate_source, asked.language, asked.source, subject, asked.expression_name)
+    return await run_in_threadpool(evaluate_within_limits, asked.language, asked.source, subject, asked.expression_name)
 
 
 async def evaluation_subject(request: Request, context: EvaluationContext | None) -> dict[str, Any] | None:
@@ -146,10 +146,17 @@ async def _registered(request: Request, context: RegisteredEntityContext) -> dic
         raise UpstreamError(
             f"the DHIS2 instance did not answer the tracked entity read: {upstream_refusal_text(error)}"
         ) from error
-    if entity is None:
+    if entity is None or not _is_registered_as(entity.trackedEntityType, surface, context.resource_type):
         raise NotFoundError(context.resource_type, context.tracked_entity_uid)
     registered = registered_entity_for(entity, surface.index, context.resource_type)
     return registered.model_dump(mode="json", exclude_none=True, by_alias=True)
+
+
+def _is_registered_as(tracked_entity_type_uid: str | None, surface: RegisterSurface, resource_type: str) -> bool:
+    """Whether the register serves entities of one type as one resource, which is what its own read asks."""
+    return tracked_entity_type_uid is None or tracked_entity_type_uid in surface.tracked_entity_type_uids_for(
+        resource_type
+    )
 
 
 async def _live_register(request: Request, resource_type: str) -> tuple[RegisterReader, RegisterSurface]:

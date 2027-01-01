@@ -751,6 +751,10 @@ async def _projection_filter_matches(
     return tuple(resource.resource_id for resource in page.resources)
 
 
+#: How many candidates a projection-served search reads from DHIS2 for each match it may answer with.
+READS_PER_MATCH = 5
+
+
 async def _resolved_entities(
     lookup: RegisterLookup, resource_type: str, candidates: tuple[str, ...], cap: int | None
 ) -> list[TrackerTrackedEntity]:
@@ -760,9 +764,13 @@ async def _resolved_entities(
     nothing - DHIS2 hides what a caller may not see rather than refusing it - and is carried by no
     part of the answer. A candidate whose type is not the one this resource is served over is dropped
     for the same reason the live path drops it: a sample never comes back as a person.
+
+    The reads are bounded as well as the matches: a caller who may see almost nobody is answered with
+    who was found among the first `READS_PER_MATCH` candidates per place in the answer.
     """
     kept: list[TrackerTrackedEntity] = []
-    for tracked_entity_uid in candidates:
+    attempts = None if cap is None else max(cap * READS_PER_MATCH, READS_PER_MATCH)
+    for tracked_entity_uid in candidates[:attempts]:
         if cap is not None and len(kept) >= cap:
             break
         entity = await _read(lookup.reader, tracked_entity_uid)

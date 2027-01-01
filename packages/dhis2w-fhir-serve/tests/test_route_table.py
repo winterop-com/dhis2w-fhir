@@ -326,12 +326,13 @@ async def test_a_hand_mounted_facade_receives_a_capture_the_way_the_factory_does
     factory = create_app(settings)
     embedded = _embedded_app()
     body = json.dumps(aggregate_response)
+    headers = {"Content-Type": "application/fhir+json"}
 
     async with open_serve_runtime(settings) as runtime, factory.router.lifespan_context(factory):
         attach_serve_runtime(embedded, runtime)
         async with _client(factory) as served, _client(embedded) as mounted:
-            from_factory = await served.post("/QuestionnaireResponse", content=body)
-            from_embedded = await mounted.post("/QuestionnaireResponse", content=body)
+            from_factory = await served.post("/QuestionnaireResponse", content=body, headers=headers)
+            from_embedded = await mounted.post("/QuestionnaireResponse", content=body, headers=headers)
 
             assert from_factory.status_code == from_embedded.status_code == 202
             assert from_factory.headers["location"] == from_embedded.headers["location"]

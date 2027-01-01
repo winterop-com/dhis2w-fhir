@@ -170,7 +170,7 @@ async def read_tracked_entity_events(request: Request, tracked_entity_uid: str) 
     """Answer one page of one tracked entity's record, newest event first."""
     reader = await _reader(request)
     _require_answerable_parameters(request)
-    record = await _record(reader, tracked_entity_uid)
+    record = await _record(request, reader, tracked_entity_uid)
     service_base = record_base_url(request)
     if requested_entry_cap(request.query_params.get(COUNT_PARAMETER)) == 0:
         return _record_length(service_base, tracked_entity_uid, len(record.events))
@@ -212,7 +212,7 @@ async def read_tracked_entity_event(request: Request, tracked_entity_uid: str, e
     read entity-scoped: an event of somebody else is not this entity's record, and answering one here
     would let a caller walk from a person they may see to an event about a person they may not.
     """
-    record = await _record(await _reader(request), tracked_entity_uid)
+    record = await _record(request, await _reader(request), tracked_entity_uid)
     found = next((event for event in record.events if event.event_uid == event_uid), None)
     if found is None:
         raise NotFoundError(EVENT_NAME, event_uid)
@@ -261,7 +261,7 @@ async def _reader(request: Request) -> RegisterReader:
     return reader
 
 
-async def _record(reader: RegisterReader, tracked_entity_uid: str) -> TrackedEntityRecord:
+async def _record(request: Request, reader: RegisterReader, tracked_entity_uid: str) -> TrackedEntityRecord:
     """Read one entity's whole record, or refuse a UID the instance holds nobody under."""
     try:
         record = await fetch_tracked_entity_record(reader, tracked_entity_uid)
@@ -269,7 +269,8 @@ async def _record(reader: RegisterReader, tracked_entity_uid: str) -> TrackedEnt
         raise UpstreamError(
             f"the DHIS2 instance did not answer the tracked entity read: {upstream_refusal_text(error)}"
         ) from error
-    if record is None:
+    surface = serve_context(request).register_surface
+    if record is None or not surface.serves_type(record.tracked_entity_type_uid):
         raise NotFoundError(TRACKED_ENTITY_NAME, tracked_entity_uid)
     return record
 

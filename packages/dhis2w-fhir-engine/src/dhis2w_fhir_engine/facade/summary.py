@@ -52,6 +52,7 @@ document conforms to, not a dependency the generated country guide takes on.
 from __future__ import annotations
 
 import uuid
+from html import escape
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict
@@ -255,7 +256,7 @@ def build_patient_summary(
     """
     tracked_entity_uid = subject.id or ""
     subject_reference = Reference(reference=_urn(subject.resourceType, tracked_entity_uid))
-    immunizations = [_immunization(dose, subject_reference, vaccine_code_system) for dose in doses]
+    immunizations = _immunizations(doses, subject_reference, vaccine_code_system)
     sections = [_empty_section(section) for section in REQUIRED_SECTIONS]
     if immunizations_mapped:
         sections.append(_immunizations_section(immunizations, unpublished_stage_uids))
@@ -316,7 +317,9 @@ def _urn(*parts: str) -> str:
 
 def _narrative(text: str) -> Narrative:
     """The XHTML rendering `Composition.section.text` is required (1..1) to carry, and `text` beside it."""
-    return Narrative(status="generated", div=f'<div xmlns="http://www.w3.org/1999/xhtml"><p>{text}</p></div>')
+    return Narrative(
+        status="generated", div=f'<div xmlns="http://www.w3.org/1999/xhtml"><p>{escape(text, quote=False)}</p></div>'
+    )
 
 
 def _empty_reason() -> CodeableConcept:
@@ -371,6 +374,20 @@ def _unread_stages_text(unpublished_stage_uids: Sequence[str]) -> str:
         f"form for ({named}), so whatever those events hold is outside this document: generate the "
         "stage's Questionnaire to read them here."
     )
+
+
+def _immunizations(doses: Sequence[RecordedDose], subject: Reference, vaccine_code_system: str) -> list[Immunization]:
+    """Every dose as an `Immunization` under an id of its own, counting on where one question holds several."""
+    held: dict[str, int] = {}
+    stated: list[Immunization] = []
+    for dose in doses:
+        immunization = _immunization(dose, subject, vaccine_code_system)
+        name = immunization.id or ""
+        held[name] = held.get(name, 0) + 1
+        if held[name] > 1:
+            immunization = immunization.model_copy(update={"id": f"{name}-{held[name]}"})
+        stated.append(immunization)
+    return stated
 
 
 def _immunization(dose: RecordedDose, subject: Reference, vaccine_code_system: str) -> Immunization:

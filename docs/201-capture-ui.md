@@ -71,14 +71,21 @@ names the caller. A wrong password is refused at the prompt - *DHIS2 did not
 accept this username and password.* - with the fields still there to try
 again with, and a server that could not be reached says so instead, because
 credentials that were never checked are not credentials that were rejected.
-Without that check the default `write` scope leaves every read open, so the
-first thing that would refuse a wrong password is a submission somebody
+Without that check the default `write` scope leaves the published forms open, so
+the first thing that would refuse a wrong password is a submission somebody
 spent minutes filling in. The name the header then shows is the one the
 **server** answered with - the DHIS2 instance's own spelling of the
 username, or under `jwt` the claim the server read out of the token - never
 what was typed into the box. The token posture names nobody, because a
 deployment token is not a person. **Sign out** in the header forgets the
 credential and the name, and the prompt comes back.
+
+**A credential that stops being accepted does not cost the form.** When a
+submission or a read is refused because a password changed or a token ran out,
+the prompt takes the page's place and the answers wait behind it. The same person
+signing in again is back where they were; anybody else gets a page of their own.
+A DHIS2 that cannot be reached is not such a refusal: the page says so and the
+sign-in stands.
 
 A credential can still go stale after somebody signs in - a password
 changed, an account disabled - and that is met at the next request. The
@@ -1155,12 +1162,13 @@ must not travel with it.
 **Sent requests** under the answer is the last twenty this browser sent - method,
 address, status - and choosing one puts the whole request back in the builder,
 query rows and body included. It lives in this browser's own storage and reaches
-no server.
+no server. On a server that signs people in it lives in the page alone, and goes
+with the person who sent it.
 
 ## The query behind every screen
 
 **Every screen that reads a resource names the query it read, and the name is a
-link.** It sits beside the page's own heading - a small **API** chip with an
+link, opened with the credential this page holds.** It sits beside the page's own heading - a small **API** chip with an
 arrow on it - and it opens the server's answer in a new tab, in the format the
 server publishes. Server opens `/metadata`, Forms opens `/Questionnaire`, a form
 opens `/Questionnaire/{id}`, Terminology opens the tab you are on, a receipt

@@ -48,6 +48,7 @@ from dhis2w_fhir_engine.facade.capability import (
     build_security,
 )
 from dhis2w_fhir_engine.facade.config import FhirProject, ServeAuth, ServeAuthScope, ServeJwtConfig, load_fhir_config
+from dhis2w_fhir_engine.facade.refusals import UpstreamError
 from dhis2w_fhir_engine.facade.register.reader import FACADE_PROVENANCE_HEADER, open_pass_through_client
 from dhis2w_fhir_engine.facade.response_spool import ResponseSpool, StoredResponseEnvelope
 from dhis2w_fhir_engine.facade.settings import ServeSettings
@@ -180,7 +181,9 @@ async def _client(app: FastAPI) -> AsyncGenerator[httpx2.AsyncClient]:
     """An in-process client over one facade, with its lifespan run around the body."""
     async with app.router.lifespan_context(app):
         transport = httpx2.ASGITransport(app=app)
-        async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as http:
+        async with httpx2.AsyncClient(
+            transport=transport, base_url=BASE_URL, headers={"Content-Type": "application/fhir+json"}
+        ) as http:
             yield http
 
 
@@ -467,6 +470,44 @@ async def test_a_key_id_that_never_existed_is_refused_after_one_refetch(
     assert published_issuer.routes[1].call_count == 2
 
 
+async def test_an_issuer_whose_name_ends_in_a_slash_is_the_issuer_its_tokens_name(issuer: IssuerFixture) -> None:
+    """Some providers publish `https://tenant.example/` and sign with exactly that as `iss`."""
+    with respx.mock as router:
+        router.get(DISCOVERY_URL).mock(
+            return_value=httpx.Response(200, json=issuer.discovery() | {"issuer": f"{ISSUER}/"})
+        )
+        router.get(JWKS_URL).mock(return_value=httpx.Response(200, json=issuer.jwks()))
+        verifier = await discover_issuer(ServeJwtConfig(issuer=f"{ISSUER}/"))
+
+        assert (await verifier.verify(issuer.sign(iss=f"{ISSUER}/"))).username == CALLER
+
+
+async def test_the_keys_held_outlive_an_issuer_that_cannot_be_read(
+    issuer: IssuerFixture, published_issuer: respx.MockRouter
+) -> None:
+    """A provider that is restarting has not withdrawn the keys it published."""
+    verifier = await _verifier(issuer, audience=AUDIENCE)
+    assert verifier.held is not None
+    verifier.held = verifier.held.model_copy(update={"expires_at": 0.0})
+    published_issuer.get(JWKS_URL).mock(return_value=httpx.Response(503))
+
+    for _ in range(3):
+        assert (await verifier.verify(issuer.sign())).username == CALLER
+
+    assert published_issuer.routes[1].call_count == 2
+
+
+async def test_an_unknown_key_with_the_issuer_away_is_an_upstream_failure(
+    issuer: IssuerFixture, published_issuer: respx.MockRouter
+) -> None:
+    """The token may well be good, so the caller is not told it is wrong."""
+    verifier = await _verifier(issuer, audience=AUDIENCE)
+    published_issuer.get(JWKS_URL).mock(side_effect=httpx2.ConnectError("no route"))
+
+    with pytest.raises(UpstreamError):
+        await verifier.verify(issuer.sign(key=issuer.rotated))
+
+
 async def test_a_stream_of_unknown_key_ids_costs_the_issuer_one_read(
     issuer: IssuerFixture, published_issuer: respx.MockRouter
 ) -> None:
@@ -567,7 +608,7 @@ async def test_a_capture_records_the_username_the_token_named(
             headers={"Authorization": f"Bearer {issuer.sign()}"},
         )
         assert created.status_code == 202
-        listing = (await http.get("/facade/spool")).json()
+        listing = (await http.get("/facade/spool", headers={"Authorization": f"Bearer {issuer.sign()}"})).json()
 
     assert [row["submitted_by"] for row in listing["responses"] if row["submitted_by"] is not None] == [CALLER]
 

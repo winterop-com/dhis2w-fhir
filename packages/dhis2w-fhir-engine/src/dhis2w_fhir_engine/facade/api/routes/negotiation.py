@@ -37,7 +37,12 @@ from __future__ import annotations
 
 from starlette.requests import Request
 
-from dhis2w_fhir_engine.facade.refusals import NotAcceptableError, UnsupportedFormatError
+from dhis2w_fhir_engine.facade.refusals import (
+    FHIR_JSON_MEDIA_TYPE,
+    NotAcceptableError,
+    UnsupportedFormatError,
+    UnsupportedMediaTypeError,
+)
 
 #: The header the negotiation reads, and the suffix every FHIR-flavoured JSON media type ends in.
 ACCEPT_HEADER = "accept"
@@ -97,3 +102,20 @@ async def require_json_is_acceptable(request: Request) -> None:
     accept = request.headers.get(ACCEPT_HEADER)
     if not accepts_json(accept):
         raise NotAcceptableError(accept or "")
+
+
+#: The media types a JSON body may be declared as: FHIR's own, the generic one, and any other `+json`.
+_JSON_MEDIA_TYPES = frozenset({FHIR_JSON_MEDIA_TYPE, "application/json"})
+
+
+def require_json_body(request: Request) -> None:
+    """Refuse a body not declared as JSON, with 415 and an OperationOutcome.
+
+    A body declaring nothing is refused too: a page on another site can send one without the browser
+    asking this server first, and it cannot send a declared JSON body that way.
+    """
+    declared = request.headers.get("content-type") or "no media type"
+    media_type = declared.split(";", 1)[0].strip().lower()
+    if media_type in _JSON_MEDIA_TYPES or media_type.endswith(JSON_MEDIA_TYPE_SUFFIX):
+        return
+    raise UnsupportedMediaTypeError(media_type)

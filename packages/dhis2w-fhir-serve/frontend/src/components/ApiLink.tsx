@@ -1,7 +1,8 @@
 import { ExternalLink } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
-import { apiConfiguration } from '@/lib/api'
+import { apiConfiguration, apiFetch } from '@/lib/api'
+import { authSnapshot } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 
 /**
@@ -27,6 +28,25 @@ export function apiHref(path: string): string {
     return `${path}${path.includes('?') ? '&' : '?'}${JSON_FORMAT_PARAMETER}`
 }
 
+/**
+ * Open one query's answer in a new tab, asked for with the credential this page holds.
+ *
+ * A link the browser follows carries no `Authorization`, so a signed-in page reads the answer itself
+ * and hands the tab the document. The tab is opened first, while the click still allows one.
+ */
+async function openSigned(path: string): Promise<void> {
+    const tab = window.open('', '_blank')
+    if (tab === null) return
+    tab.opener = null
+    try {
+        const answered = await apiFetch(path, {}, { reportsRefusal: false })
+        const document = new Blob([await answered.text()], { type: 'application/json' })
+        tab.location.href = URL.createObjectURL(document)
+    } catch {
+        tab.close()
+    }
+}
+
 /** A quiet chip naming the FHIR query a screen shows, opening the server's own JSON in a new tab. */
 export function ApiLink({ path, className }: { path: string; className?: string }) {
     const href = apiHref(path)
@@ -45,6 +65,11 @@ export function ApiLink({ path, className }: { path: string; className?: string 
                 href={`${apiConfiguration().baseUrl}${href}`}
                 target="_blank"
                 rel="noreferrer"
+                onClick={(event) => {
+                    if (authSnapshot().authorization === null) return
+                    event.preventDefault()
+                    void openSigned(href)
+                }}
                 title={query}
                 aria-label={`Open ${query} in a new tab`}
             >

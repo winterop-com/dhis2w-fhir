@@ -1761,9 +1761,10 @@ bound to loopback by default that loads the project once at startup.
   profile would be DHIS2's whole ownership and access-level model skipped with no
   break-the-glass audit entry.
 - **`[serve] auth_scope` says how much the posture covers.** `write` - the
-  default - guards `POST /QuestionnaireResponse` and nothing else, which is the
-  facade's whole state-changing surface: `$generate`, `/facade/evaluate`, `$evaluate`,
-  and a CDS Hooks call are POSTs that write nothing. `all` guards every router but
+  default - guards everything that takes or holds somebody's data: the create,
+  the reads of submitted responses, `/facade/spool`, `/facade/delivery`, and the
+  register. It guards the evaluator too - `/facade/evaluate`, `$evaluate`, and CDS
+  Hooks - and leaves the published guide open. `all` guards every router but
   `/metadata`, which stays open in every posture so a client can read the posture
   it has to meet; `/facade/openapi.json` and `/facade/docs` stay open for the
   same reason, and the capture UI's own files stay open too.
@@ -1778,6 +1779,14 @@ bound to loopback by default that loads the project once at startup.
   the same 401 and the same OperationOutcome every other refusal carries. It is
   what gives a verdict on a credential without spending one, which under the
   default `write` scope is otherwise only discoverable by making a submission.
+- **An evaluation is bounded.** It runs in a process of its own with no credential in
+  reach, is stopped after 10 seconds, and answers a diagnostic saying so. Two run at
+  once, eight more wait, and the next one is a 503.
+- **A request body is JSON of up to 20 MB.** One declared as anything else, or as
+  nothing, is a 415, which keeps a page on another site from posting to this server
+  unasked. A larger one is a 413.
+- **A refused credential keeps the form being filled in.** The page waits behind the
+  prompt and comes back to the same person; anybody else gets a page of their own.
 - **The `dhis2` posture's 401 challenges with `xBasic`, not `Basic`.** A browser
   meeting `WWW-Authenticate: Basic` on a request a page made opens its own
   credential dialog and leaves the request pending, so the capture UI would hang
@@ -1811,8 +1820,8 @@ bound to loopback by default that loads the project once at startup.
   and `token` it is what answers every caller.
 - **`rest.security` says so under `dhis2`**: the description states that reads
   of the register are answered under the caller's own DHIS2 authorization, and
-  the `write`-scope sentence names the register as needing credentials rather
-  than claiming every read is open.
+  the `write`-scope sentence names what needs credentials and what the published
+  guide leaves open.
 - **Five startup refusals, in `resolve_serve_settings`** beside the sibling
   preflights, so `d2w fhir serve` and an embedder meet the same ones: binding an
   interface other than loopback while neither the run nor `fhir.toml` has stated
@@ -2622,8 +2631,8 @@ shipped inside the wheel.
   the fields still there to try again with. A server that could not be reached
   says so in its own sentence, because credentials that were never checked are
   not credentials that were rejected. Without the check the default `write` scope
-  leaves every read open, so the first thing that would refuse a wrong password
-  is a submission somebody spent minutes filling in.
+  leaves the published forms open, so the first thing that would refuse a wrong
+  password is a submission somebody spent minutes filling in.
 - **The name that is kept is the server's, never what was typed.** `/facade/whoami`
   answers the DHIS2 instance's own spelling of the username under `dhis2` and the
   claim the server read out of the token under `jwt`; the token posture names
@@ -3295,6 +3304,7 @@ an identifier search and a paged listing on one page, with a detail route at
 - **The last twenty requests this browser sent** - method, address, status -
   kept in the browser's own storage behind guarded reads and writes, each row
   putting the whole request back in the builder, query rows and body included.
+  Where people sign in they are kept in the page alone, and go with the person.
 
 #### Server page and links out
 

@@ -32,6 +32,7 @@ import pytest
 import respx
 from dhis2w_core.client_context import open_client
 from dhis2w_core.profile import Profile
+from dhis2w_fhir_engine.facade.api.routes.register import READS_PER_MATCH
 from dhis2w_fhir_engine.facade.capability import build_server_capability
 from dhis2w_fhir_engine.facade.config import (
     FhirProject,
@@ -444,3 +445,47 @@ async def test_a_projection_nobody_synced_says_so_rather_than_answering_an_empty
 
     assert answered.status_code == 404
     assert "d2w fhir sync" in answered.json()["issue"][0]["diagnostics"]
+
+
+async def test_a_search_over_people_a_caller_may_not_see_spends_a_bounded_number_of_reads(
+    capture_project: FhirProject, probe_profile: Profile, projection_config: ProjectionConfig
+) -> None:
+    """Every match is read back as the caller, and a search matching a district does not read the district."""
+    store = SqliteProjectionStore(capture_project.project_root / projection_config.path)
+    uids = [f"Hid{number:08d}" for number in range(60)]
+    await store.write(
+        ProjectionBatch(
+            resources=tuple(_projected(uid, national_id=f"N-{uid}") for uid in uids),
+            names=tuple(
+                IndexedName(
+                    tracked_entity_uid=uid,
+                    attribute_uid=_NAME_ATTRIBUTE,
+                    value="Somsack",
+                    tracked_entity_type_uid=REGISTRATION_TRACKED_ENTITY_TYPE_UID,
+                )
+                for uid in uids
+            ),
+        )
+    )
+    for endpoint in (ProjectionEndpoint.TRACKED_ENTITIES, ProjectionEndpoint.ENROLLMENTS):
+        await store.write(ProjectionBatch(endpoint=endpoint, cursor=ProjectionCursor(updated_at=_AS_OF)))
+    await store.close()
+    settings = ServeSettings(
+        project_dir=capture_project.project_root,
+        search=SearchConfig(backend=SearchBackend.PROJECTION),
+        projection=projection_config,
+        tracked_entities=TrackedEntitiesConfig(page_size=1, page_size_limit=2),
+    )
+    with respx.mock:
+        respx.get(f"{_HOST}/api/system/info").mock(return_value=httpx.Response(200, json=_SYSTEM_INFO))
+        hidden = respx.get(url__regex=rf"{_HOST}/api/tracker/trackedEntities/Hid\d+").mock(
+            return_value=httpx.Response(404, json={"httpStatusCode": 404, "status": "ERROR", "message": "not found"})
+        )
+        app: FastAPI = create_app(settings)
+        async with app.router.lifespan_context(app), open_client(probe_profile) as dhis2:
+            app.state.live_client = dhis2
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=_BASE_URL) as http:
+                answered = await http.get("/Patient?_content=som&_count=2")
+
+    assert answered.status_code == 200
+    assert hidden.calls.call_count == 2 * READS_PER_MATCH

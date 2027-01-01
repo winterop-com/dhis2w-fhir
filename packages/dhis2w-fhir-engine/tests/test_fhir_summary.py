@@ -310,3 +310,18 @@ def test_no_entry_carries_a_search_mode() -> None:
     summary = _assemble(_dose())
 
     assert all(entry.search is None for entry in summary.bundle.entry or [])
+
+
+def test_a_narrative_is_well_formed_whatever_a_vaccine_is_called() -> None:
+    """The narrative is XHTML, so a name holding `<` or `&` is text in it and not markup."""
+    dose = _dose().model_copy(update={"display": "BCG & OPV <1y"})
+    section = (_composition(_assemble(dose)).section or [])[-1]
+
+    assert "BCG &amp; OPV &lt;1y" in _text_of(section.text)
+
+
+def test_two_doses_under_one_question_are_two_immunizations() -> None:
+    """Every entry of a document has an id of its own."""
+    immunizations = _resources(_assemble(_dose(dose_number="1"), _dose(dose_number="2")), "Immunization")
+
+    assert len({immunization["id"] for immunization in immunizations}) == 2

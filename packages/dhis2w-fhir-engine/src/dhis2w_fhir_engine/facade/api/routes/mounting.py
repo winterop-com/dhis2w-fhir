@@ -74,10 +74,12 @@ one day forgotten) on every route. The UI mounts need no sweep: `StaticFiles` an
 
 WHICH ROUTERS ARE BEHIND THE AUTHENTICATION CHECK is decided here as well, and stated the same way:
 `ServeRouters.guarded` names them, and `[serve] auth_scope` is the whole of what decides the set.
-`write` guards the state-changing surface, which is one route - `POST /QuestionnaireResponse`, the
-create. Every other POST this facade serves writes nothing: `$generate` reads a published form and
-answers with a draft, `POST /facade/evaluate` and `$evaluate` run an expression over what is served,
-a CDS Hooks call answers cards, and `POST /` is a refusal on every posture. `all` guards everything
+`write` guards everything that takes or holds somebody's data - `POST /QuestionnaireResponse`, the
+reads of what was submitted, the receipts under `/facade/spool` and `/facade/delivery` - and the
+evaluator, which is work this process does for whoever asks. A register read is checked where it is
+made, in `register_reader`, because which types are the register's is known only once a guide is
+loaded. What stays open is the published guide, and `$generate`, `$translate` and the vocabularies over it.
+`all` guards everything
 except `/metadata`, which stays open because a client has to be able to read the posture it is
 expected to meet - a server that refuses to say how to authenticate to it is one nobody can
 authenticate to. `/facade/openapi.json` and the documentation page beside it stay open under both
@@ -139,10 +141,10 @@ read at addresses FHIR defines no interaction for.
 Refusals are FHIR `OperationOutcome` documents, exactly as they are on the FHIR surface, so one
 client reads one refusal shape whichever surface it met.
 
-Whether an operation here needs a credential is `[serve] auth_scope`: under `write` only the FHIR
-create route is guarded and everything here is open; under `all` every operation here needs one,
-except this document itself. `GET /facade/whoami` is guarded under both, because a credential check
-that answered without checking would be no check at all.
+Whether an operation here needs a credential is `[serve] auth_scope`: under `write` the receipts, the
+evaluator, and everything read out of the register need one, and the settings and the vocabularies do
+not; under `all` every operation here needs one, except this document itself. `GET /facade/whoami` is
+guarded under both, because a credential check that answered without checking would be no check at all.
 """.strip()
 
 #: How the document groups its operations, and what each group is for.
@@ -219,6 +221,9 @@ class ServeRouters(BaseModel):
     submissions: APIRouter
     """Whichever router claims `POST /QuestionnaireResponse` out of `fhir`, named so an application can pick it."""
 
+    receipts: APIRouter
+    """The reads of stored submissions out of `fhir`, named so an application can pick them with its other reads."""
+
     guarded: tuple[APIRouter, ...] = ()
     """The routers the authentication check belongs on, as objects also present in the fields above.
 
@@ -275,10 +280,10 @@ def facade_routers(
 
     `auth` also picks which `/whoami` is mounted - the one that names the caller a check established,
     or the one that refuses under `none` because no check ran. `auth` and `auth_scope` fill
-    `guarded`. `none` guards nothing. `write` guards the create route
-    and only the create route, and guards nothing at all on a server that receives nothing - putting
-    a 405 behind a credential would answer "who are you" where the honest answer is "this server
-    takes no submissions". `all` guards every router but `/metadata`.
+    `guarded`. `none` guards nothing. `write` guards the create route, the stored submissions, and the
+    evaluator; the create route is left out on a server that receives nothing - putting a 405 behind a
+    credential would answer "who are you" where the honest answer is "this server takes no
+    submissions". `all` guards every router but `/metadata`.
 
     `instance_documents` are the routers answering about the instance this package does not hold, which
     `dhis2w_fhir_serve` passes: they sit among the facade group where a reader meets them.
@@ -299,6 +304,7 @@ def facade_routers(
     from dhis2w_fhir_engine.facade.api.routes.evaluate_operation import router as evaluate_operation_router
     from dhis2w_fhir_engine.facade.api.routes.generate import router as generate_router
     from dhis2w_fhir_engine.facade.api.routes.history import router as history_router
+    from dhis2w_fhir_engine.facade.api.routes.read import receipts_router
     from dhis2w_fhir_engine.facade.api.routes.read import router as read_router
     from dhis2w_fhir_engine.facade.api.routes.root import build_root_router
     from dhis2w_fhir_engine.facade.api.routes.spool import router as spool_router
@@ -318,6 +324,7 @@ def facade_routers(
     fhir = (
         metadata_router,
         submissions,
+        receipts_router,
         build_root_router(serve_ui),
         evaluate_operation_router,
         translate_router,
@@ -349,6 +356,7 @@ def facade_routers(
         read=read_router,
         metadata=metadata_router,
         submissions=submissions,
+        receipts=receipts_router,
         negotiated=(history_router, data_sets_router),
         guarded=_guarded_routers(
             auth=auth,
@@ -357,6 +365,14 @@ def facade_routers(
             submissions=submissions,
             conformance=metadata_router,
             naming=naming,
+            personal=(
+                receipts_router,
+                spool_router,
+                delivery_router,
+                evaluate_router,
+                evaluate_operation_router,
+                cds_router,
+            ),
             fhir=fhir,
             cds_hooks=cds_hooks,
             facade=facade,
@@ -387,6 +403,7 @@ def _guarded_routers(
     submissions: APIRouter,
     conformance: APIRouter,
     naming: tuple[APIRouter, ...],
+    personal: tuple[APIRouter, ...],
     fhir: tuple[APIRouter, ...],
     cds_hooks: tuple[APIRouter, ...],
     facade: tuple[APIRouter, ...],
@@ -397,12 +414,16 @@ def _guarded_routers(
     `naming` is in the set under both scopes, which is the one thing `/whoami` needs to be worth
     asking: a route that answered "nobody" where `write` leaves the reads open would turn a wrong
     password into a shrug, and the address exists to give a verdict on a credential.
+
+    `personal` is in the set under both scopes too: the stored submissions hold people's answers, and
+    an evaluation is work this process does on a caller's behalf. What `write` leaves open is the
+    published guide.
     """
     if auth is ServeAuth.NONE:
         return ()
     if auth_scope is ServeAuthScope.ALL:
         return (*(router for router in fhir if router is not conformance), *cds_hooks, *facade, read)
-    return (*naming, submissions) if capture else naming
+    return (*naming, *((submissions,) if capture else ()), *personal)
 
 
 def build_facade_api(

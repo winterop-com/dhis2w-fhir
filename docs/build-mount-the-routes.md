@@ -61,7 +61,8 @@ GET /Questionnaire -> 404
   added after it is a route they already claimed.
 - **Every refusal is an `OperationOutcome`,** including one your own dependency raises, so a FHIR client reads one shape.
 - **Every `GET` also answers `HEAD`,** and `Accept` is negotiated on the FHIR routes.
-- **Everything but `/metadata` is guarded,** under `read_as_caller` or `authentication`. `auth_scope` changes that.
+- **Everything but `/metadata` is guarded,** under `read_as_caller` or `authentication`. `auth_scope` changes that:
+  `WRITE` leaves the published guide open, and the register with it under an `authentication` of your own.
 
 ## Under a path of your own
 

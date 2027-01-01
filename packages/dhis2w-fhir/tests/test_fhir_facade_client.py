@@ -547,6 +547,16 @@ def test_the_query_model_spells_every_parameter_the_facade_reads() -> None:
     }
 
 
+def test_each_attribute_filter_is_a_parameter_of_its_own() -> None:
+    """Filters narrow one another, and a comma inside one is part of its value."""
+    query = ResourceQuery(attribute_filters=("w75KJ2mc4zz|Ada", "zDhUuAYrxNC|Lovelace, A"))
+
+    assert query.to_query_parameters() == (
+        ("d2-attribute", "w75KJ2mc4zz|Ada"),
+        ("d2-attribute", "zDhUuAYrxNC|Lovelace, A"),
+    )
+
+
 def test_a_count_of_zero_is_sent_rather_than_dropped() -> None:
     """`_count=0` asks the facade for the total and no entries, which is not the same as asking nothing."""
     assert dict(ResourceQuery(count=0).to_query_parameters()) == {"_count": "0"}

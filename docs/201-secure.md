@@ -44,14 +44,18 @@ particular person at an identity provider, because that provider signed for it.
 Climbing a rung is editing `fhir.toml` and restarting - never porting anything.
 
 `[serve] auth_scope` says how much of the surface the posture covers. `write` -
-the default - asks for credentials on `POST /QuestionnaireResponse`, which is
-the one address this facade changes anything at, and leaves every read, both
-operations, `/metadata`, and the capture UI open. `all` asks for them
-everywhere except `/metadata`, which stays open in every posture because a
-client has to be able to read how to authenticate to a server before it can.
+the default - asks for credentials on everything that takes or holds somebody's
+data: submitting a response, reading the submitted ones, the receipts under
+`/facade/spool` and `/facade/delivery`, and the register. It asks for them on
+the evaluator too, which is work this server does for whoever asks. What it
+leaves open is the published guide, `/metadata`, and the capture UI's own files.
+`all` asks for them everywhere except `/metadata`, which stays open in every
+posture because a client has to be able to read how to authenticate to a server
+before it can.
 
-The facade's own API under `/facade` follows the same scope as the rest: open
-under `write`, credentialed under `all`. Its contract is the exception, for the
+The facade's own API under `/facade` follows the same scope as the rest: its
+settings and vocabularies are open under `write`, and everything is credentialed
+under `all`. Its contract is the exception, for the
 reason `/metadata` is - `/facade/openapi.json` and the page at `/facade/docs`
 are readable in every posture, because a contract nobody may read is a contract
 nobody can meet. Neither carries a credential in either direction, and neither
@@ -109,7 +113,9 @@ live run reads, in a request carrying **their** header and never the server's
 own. The username DHIS2 answers with becomes the request identity, and the
 capture route records it on the receipt. An answer is reused for about a
 minute, keyed by a hash of the header, so a page of requests costs one round
-trip rather than one each.
+trip rather than one each. A DHIS2 that cannot be reached, or that fails the
+check, is a 502 and not a 401: nobody looked at the credential, so nobody is
+told it is wrong.
 
 The posture needs an instance, so it is refused on a compiled run, which has
 none. What that credential then buys is the next section: the register is read
@@ -161,8 +167,7 @@ already carries.
 
 Two consequences worth stating plainly:
 
-- A register read with no credential is a 401, even under
-  `auth_scope = "write"`, which leaves reads unguarded otherwise. There is
+- A register read with no credential is a 401 under either `auth_scope`. There is
   nobody to answer as, and answering as the facade is the read this posture
   exists to prevent. A read that *does* carry credentials is answered in either
   scope.

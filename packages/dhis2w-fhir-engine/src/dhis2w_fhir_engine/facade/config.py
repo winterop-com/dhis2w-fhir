@@ -710,7 +710,7 @@ class ServeJwtConfig(BaseModel):
 class ServeAuthScope(StrEnum):
     """How much of the served surface one `[serve] auth` posture covers."""
 
-    #: The state-changing surface only: `POST /QuestionnaireResponse`. Reads stay open.
+    #: Everything that takes or holds somebody's data, and the evaluator. The published guide stays open.
     WRITE = "write"
 
     #: Everything but `/metadata`, which stays open so a client can read the posture it must meet.
