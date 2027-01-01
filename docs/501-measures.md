@@ -92,7 +92,8 @@ evaluator.load_measure(MEASURE_SOURCE)
 
 When you want the groups declared explicitly rather than by convention -
 several groups, or names that do not follow it - `add_population` and
-`add_stratifier` state them directly.
+`add_stratifier` state them directly. A stratifier may answer a structure or a
+list; patients whose answers are equal share a stratum.
 
 ## Scoring
 

@@ -493,7 +493,7 @@ def _mapped_tracked_entity_types(entry: StoreEntry) -> dict[str, PublishedTracke
     an absent row does rather than dropping the type out of the register.
     """
     try:
-        concept_map = ConceptMap.model_validate(entry.body)
+        concept_map = ConceptMap.read_document(entry.body)
     except ValidationError as error:
         logger.warning("%s: D2TET_CM holds elements this server cannot read (%s)", entry.source, error)
         return {}
@@ -517,7 +517,7 @@ def _mapped_tracked_entity_types(entry: StoreEntry) -> dict[str, PublishedTracke
 def _published_attributes(entry: StoreEntry, identifier_system_base: str) -> tuple[PublishedAttribute, ...]:
     """Read `D2TEA_CS` into what the guide states per attribute, or nothing when the document cannot be read."""
     try:
-        code_system = CodeSystem.model_validate(entry.body)
+        code_system = CodeSystem.read_document(entry.body)
     except ValidationError as error:
         logger.warning("%s: D2TEA_CS holds elements this server cannot read (%s)", entry.source, error)
         return ()

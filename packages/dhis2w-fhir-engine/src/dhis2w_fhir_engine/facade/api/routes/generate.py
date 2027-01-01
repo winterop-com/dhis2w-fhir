@@ -205,7 +205,7 @@ def _body_parameters(raw_body: bytes) -> list[ParametersParameter]:
         return []
     try:
         payload: Any = json.loads(raw_body)
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+    except (ValueError, RecursionError) as error:
         raise BadOperationError(f"the request body is not valid JSON ({error})") from error
     try:
         parameters = Parameters.model_validate(payload)
@@ -234,7 +234,7 @@ def _generated(request: Request, resource_id: str, inputs: GenerateInputs) -> Re
         raise NotFoundError(QUESTIONNAIRE_RESOURCE_TYPE, resource_id)
     try:
         index = state.indexes.resolve(entry.canonical_url, state.naming, context.store)
-        questionnaire = Questionnaire.model_validate(entry.body)
+        questionnaire = Questionnaire.read_document(entry.body)
         response = generate_response(
             questionnaire,
             index,

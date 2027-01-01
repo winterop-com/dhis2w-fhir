@@ -50,6 +50,9 @@ Validation and translation then run with no network at all, so this half is test
 call that needs DHIS2, such as `post` or `drain`, refuses with `NoDhis2ConnectionError`. With neither a guide nor a client,
 `open_facade` refuses with `CompiledIgMissingError` rather than open an empty facade.
 
+The package is the one the IG Publisher writes, `ig/output/package.tgz`. Its resources are unpacked under `root`, and
+opening another package there removes what the last one unpacked.
+
 **A client alongside a guide off disk** reads the one fact a compiled guide cannot carry: R4 spells `BOOLEAN` and
 `TRUE_ONLY` as the same `#boolean` item type, so the value types behind the questions come from the instance.
 

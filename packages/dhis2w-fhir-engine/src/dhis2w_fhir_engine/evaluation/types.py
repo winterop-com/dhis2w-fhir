@@ -260,7 +260,7 @@ class FHIRDate(BaseModel):
     @classmethod
     def parse(cls, value: str) -> "FHIRDate | None":
         """Parse a date string (YYYY, YYYY-MM, or YYYY-MM-DD)."""
-        match = re.match(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$", value)
+        match = re.fullmatch(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?", value)
         if match:
             year = int(match.group(1))
             month = int(match.group(2)) if match.group(2) else None
@@ -349,7 +349,7 @@ class FHIRDateTime(BaseModel):
 
         # Handle partial DateTime with T suffix but no time (e.g., "2015T", "2015-01T")
         # This indicates DateTime type (vs Date) even without time components
-        partial_match = re.match(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?T$", value)
+        partial_match = re.fullmatch(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?T", value)
         if partial_match:
             year, month, day = (int(group) if group else None for group in partial_match.groups())
             if year is None or not _on_the_calendar(year, month, day):
@@ -361,7 +361,7 @@ class FHIRDateTime(BaseModel):
             r"^(\d{4})(?:-(\d{2})(?:-(\d{2})"
             r"(?:T(\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?(Z|[+-]\d{2}:\d{2})?)?)?)?$"
         )
-        match = re.match(pattern, value)
+        match = re.fullmatch(pattern, value)
         if match:
             groups = match.groups()
             ms = None
@@ -589,7 +589,7 @@ class FHIRTime(BaseModel):
 
         # Pattern includes optional timezone offset (Z or +/-hh:mm)
         pattern = r"^(\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?(?:Z|[+-]\d{2}:\d{2})?$"
-        match = re.match(pattern, value)
+        match = re.fullmatch(pattern, value)
         if match:
             groups = match.groups()
             hour = int(groups[0])

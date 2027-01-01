@@ -519,7 +519,7 @@ def dhis2_instant(value: datetime) -> str:
 
 def is_tracked_entity_uid(value: str) -> bool:
     """Whether a value could be a DHIS2 UID at all - eleven alphanumerics starting with a letter."""
-    return _DHIS2_UID_PATTERN.match(value) is not None
+    return _DHIS2_UID_PATTERN.fullmatch(value) is not None
 
 
 async def fetch_tracked_entity(reader: RegisterReader, tracked_entity_uid: str) -> TrackerTrackedEntity | None:

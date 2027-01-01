@@ -33,7 +33,7 @@ from dhis2w_fhir_engine.facade.conversion.schemas import CodedAnswerMode, Conver
 from dhis2w_fhir_engine.facade.errors import CompiledIgMissingError
 from dhis2w_fhir_engine.facade.foundation.schemas import PROGRAM_RULE_NAME_SUB_EXTENSION, PROGRAM_RULE_UID_SUB_EXTENSION
 from dhis2w_fhir_engine.facade.registry_package import load_registry_documents
-from dhis2w_fhir_engine.r4.resources import CodeSystem, ConceptMap, Location, Questionnaire, ValueSet
+from dhis2w_fhir_engine.r4.resources import CodeSystem, ConceptMap, FhirBase, Location, Questionnaire, ValueSet
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -172,7 +172,7 @@ def collect_artifacts(documents: Iterable[SourcedDocument]) -> CompiledArtifacts
     concept_maps: list[ConceptMap] = []
     locations: list[Location] = []
     unreadable: list[str] = []
-    collections: dict[str, tuple[type[BaseModel], list[Any]]] = {
+    collections: dict[str, tuple[type[FhirBase], list[Any]]] = {
         _FORM_RESOURCE_TYPE: (Questionnaire, questionnaires),
         "CodeSystem": (CodeSystem, code_systems),
         "ValueSet": (ValueSet, value_sets),
@@ -322,10 +322,10 @@ def _read_resource(path: Path) -> dict[str, Any]:
     return body
 
 
-def _parse[T: BaseModel](model: type[T], body: dict[str, Any], source: str) -> T:
+def _parse[T: FhirBase](model: type[T], body: dict[str, Any], source: str) -> T:
     """Validate one published resource against the R4 model the translator reads it as."""
     try:
-        return model.model_validate(body)
+        return model.read_document(body)
     except ValidationError as error:
         raise CompiledArtifactReadError(
             f"{source}: the published {model.__name__} carries elements this package cannot read ({error})"

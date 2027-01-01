@@ -1535,14 +1535,14 @@ def _temporal_answer(
 
 def _integer_answer(item: QuestionnaireItemIn, text: str, tally: ExampleTally) -> ExampleAnswer:
     """Answer an integer question, falling back to a string when the stored value is not a plain integer."""
-    if not _FSH_INTEGER_PATTERN.match(text):
+    if not _FSH_INTEGER_PATTERN.fullmatch(text):
         return _fallback(item, text, tally)
     return ExampleAnswer(element="valueInteger", integer_value=int(text))
 
 
 def _decimal_answer(item: QuestionnaireItemIn, text: str, tally: ExampleTally) -> ExampleAnswer:
     """Answer a decimal question, keeping the stored precision but refusing what is not a plain decimal."""
-    if not _FSH_DECIMAL_PATTERN.match(text):
+    if not _FSH_DECIMAL_PATTERN.fullmatch(text):
         return _fallback(item, text, tally)
     return ExampleAnswer(element="valueDecimal", decimal_value=text)
 

@@ -1155,7 +1155,7 @@ def test_an_unreadable_form_fails_the_load_and_an_unreadable_terminology_is_left
     """A skipped form would refuse every response answering it; a skipped CodeSystem costs only its codes."""
     predefined = forward_project / "ig" / "input" / "resources"
     (predefined / "CodeSystem-handwritten.json").write_text(
-        json.dumps({"resourceType": "CodeSystem", "id": "handwritten", "somethingThisPackageHasNoModelFor": True}),
+        json.dumps({"resourceType": "CodeSystem", "id": "handwritten", "concept": "not a list"}),
         encoding="utf-8",
     )
     artifacts = load_compiled_artifacts(load_project(forward_project))
@@ -1164,7 +1164,7 @@ def test_an_unreadable_form_fails_the_load_and_an_unreadable_terminology_is_left
     assert "CodeSystem-handwritten.json" in artifacts.unreadable_resources[0]
 
     (predefined / "Questionnaire-handwritten.json").write_text(
-        json.dumps({"resourceType": "Questionnaire", "id": "handwritten", "notAQuestionnaireElement": True}),
+        json.dumps({"resourceType": "Questionnaire", "id": "handwritten", "item": "not a list"}),
         encoding="utf-8",
     )
     with pytest.raises(CompiledArtifactReadError, match="Questionnaire-handwritten.json"):

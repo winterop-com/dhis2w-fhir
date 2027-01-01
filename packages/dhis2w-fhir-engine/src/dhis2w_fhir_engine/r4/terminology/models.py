@@ -67,6 +67,8 @@ class ValueSetExpansionContains(BaseModel):
     version: str | None = None
     code: str | None = None
     display: str | None = None
+    abstract: bool | None = None
+    contains: list["ValueSetExpansionContains"] = Field(default_factory=list)
 
 
 class ValueSetExpansion(BaseModel):

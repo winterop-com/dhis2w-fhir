@@ -42,6 +42,10 @@ BOUNDARY_EXTENSION_URL = "http://hl7.org/fhir/StructureDefinition/location-bound
 DATA_ABSENT_REASON_EXTENSION_URL = "http://hl7.org/fhir/StructureDefinition/data-absent-reason"
 
 
+#: A repeating string. R4 writes null where an entry has only the extensions its `_x` sibling carries.
+type RepeatedString = list[str] | list[str | None]
+
+
 class FhirBase(BaseModel):
     """Pydantic carrier for every schema here - frozen, alias-aware, closed to unknown keys. Not a FHIR type."""
 
@@ -134,7 +138,7 @@ class ContactPoint(Element):
 class Address(Element):
     """A postal address - the place parts a nominated DHIS2 attribute each fill, never parsed out of one string."""
 
-    line: list[str] | None = None
+    line: RepeatedString | None = None
     city: str | None = None
     district: str | None = None
     state: str | None = None
@@ -153,7 +157,7 @@ class HumanName(Element):
 
     text: str | None = None
     family: str | None = None
-    given: list[str] | None = None
+    given: RepeatedString | None = None
 
 
 class Attachment(Element):
@@ -267,8 +271,8 @@ class OrganizationContact(BackboneElement):
 class LocationPosition(BackboneElement):
     """`Location.position` - the WGS84 point of an organisation unit."""
 
-    longitude: float | None = None
-    latitude: float | None = None
+    longitude: int | float | None = None
+    latitude: int | float | None = None
 
 
 #: The `value[x]` types R4 admits on a CodeSystem property, as `CodeSystem.property.type` names them.
@@ -344,7 +348,7 @@ class Organization(DomainResource):
     name_element: Element | None = Field(
         default=None, validation_alias=AliasChoices("_name", "name_element"), serialization_alias="_name"
     )
-    alias: list[str] | None = None
+    alias: RepeatedString | None = None
     type: list[CodeableConcept] | None = None
     partOf: Reference | None = None
     telecom: list[ContactPoint] | None = None
@@ -953,7 +957,7 @@ class ParametersParameter(BackboneElement):
     name: str | None = None
     valueBoolean: bool | None = None
     valueCode: str | None = None
-    valueDecimal: float | None = None
+    valueDecimal: int | float | None = None
     valueInteger: int | None = None
     valueString: str | None = None
     valueUri: str | None = None

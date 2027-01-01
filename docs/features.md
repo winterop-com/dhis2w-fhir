@@ -4280,6 +4280,11 @@ both depend on it.
   reaches an external FHIR terminology server through a synchronous
   `httpx2.Client`, because the terminology protocol the evaluator drives is
   synchronous. That call is why `httpx2` is a runtime dependency of this package.
+- **A terminology question without an answer is an error.** A server that fails, or a
+  value set that includes something not loaded, raises `TerminologyServiceError`; only
+  a decided "no" is `result=False`. `InMemoryTerminologyService` answers value sets
+  composed of concepts, whole code systems (`add_code_system`), other value sets and
+  exclusions.
 
 - [`dhis2w_fhir_engine` API reference](api-dhis2w-fhir-engine.md) - the
   importable surface, module by module.

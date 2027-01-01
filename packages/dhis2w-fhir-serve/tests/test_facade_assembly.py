@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tarfile
 from pathlib import Path
 from typing import Any, cast
@@ -15,10 +16,12 @@ from dhis2w_fhir_engine.facade import assembly as assembly_module
 from dhis2w_fhir_engine.facade.capture.outcome import CaptureRejection
 from dhis2w_fhir_engine.facade.config import FhirProject
 from dhis2w_fhir_engine.facade.conversion.artifacts import (
+    COMPILED_RESOURCES_RELATIVE_PATH,
     CompiledArtifacts,
     CompiledIgMissingError,
     load_compiled_artifacts,
 )
+from dhis2w_fhir_engine.facade.registry_package import RegistryMissingError, _archive_documents
 from dhis2w_fhir_engine.facade.response_spool import ResponseLifecycle
 from dhis2w_fhir_engine.facade.settings import ServeSettings
 from dhis2w_fhir_engine.facade.store import ResourceStore, load_compiled_store
@@ -146,3 +149,63 @@ async def test_with_no_compiled_guide_and_no_client_the_refusal_names_what_is_mi
     with pytest.raises(CompiledIgMissingError):
         async with open_facade(settings):
             pass
+
+
+def _package(path: Path, *names: str) -> Path:
+    """A FHIR package holding one Questionnaire per name."""
+    with tarfile.open(path, "w:gz") as archive:
+        for name in ("package.json", *(f"Questionnaire-{name}.json" for name in names)):
+            content = json.dumps({"resourceType": "Questionnaire", "id": name}).encode()
+            member = tarfile.TarInfo(f"package/{name}")
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+    return path
+
+
+def test_opening_another_package_removes_what_the_last_one_wrote(tmp_path: Path) -> None:
+    """A form the new package dropped is not served, and a file nobody unpacked is left alone."""
+    root = tmp_path / "root"
+    resources = root / "ig" / COMPILED_RESOURCES_RELATIVE_PATH
+    assembly_module._unpack_guide(_package(tmp_path / "1.tgz", "a", "b"), root)
+    (resources / "Questionnaire-own.json").write_text("{}", encoding="utf-8")
+    assembly_module._unpack_guide(_package(tmp_path / "2.tgz", "a", "c"), root)
+    assert sorted(path.stem for path in resources.glob("*.json")) == [
+        "Questionnaire-a",
+        "Questionnaire-c",
+        "Questionnaire-own",
+    ]
+
+
+@pytest.mark.parametrize("damage", ["cut short", "not text"])
+def test_a_damaged_registry_package_is_named(tmp_path: Path, damage: str) -> None:
+    """A download that broke off, or a member that is not UTF-8, is an error about the package."""
+    package = tmp_path / "registry.tgz"
+    with tarfile.open(package, "w:gz") as archive:
+        content = b"\xff\xfe" * 20_000 if damage == "not text" else os.urandom(200_000)
+        member = tarfile.TarInfo("package/Organization-a.json")
+        member.size = len(content)
+        archive.addfile(member, io.BytesIO(content))
+    if damage == "cut short":
+        package.write_bytes(package.read_bytes()[:50_000])
+    with pytest.raises(RegistryMissingError, match="not a readable package archive"):
+        _archive_documents(package)
+
+
+async def test_a_package_the_ig_publisher_built_takes_captures(capture_project: FhirProject, tmp_path: Path) -> None:
+    """The publisher adds a version, a date, a publisher and a narrative to every resource of the guide."""
+    compiled = capture_project.project_root / "ig" / COMPILED_RESOURCES_RELATIVE_PATH
+    package = tmp_path / "package.tgz"
+    added = {"version": "1.2.0", "date": "2026-12-31", "publisher": "HISP", "text": {"status": "generated"}}
+    with tarfile.open(package, "w:gz") as archive:
+        for path in sorted(compiled.glob("*.json")):
+            content = json.dumps({**json.loads(path.read_text(encoding="utf-8")), **added}).encode()
+            member = tarfile.TarInfo(f"package/{path.name}")
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+    settings = _settings(capture_project, tmp_path / "root").model_copy(update={"package": package})
+    body = golden(AGGREGATE_RESPONSE_FILE)
+    async with open_facade(settings) as facade:
+        assert facade.forms()
+        for form in (body["questionnaire"], f"{body['questionnaire']}|1.2.0"):
+            capture = facade.validate_capture(json.dumps({**body, "questionnaire": form}).encode())
+            assert capture.canonical == body["questionnaire"]

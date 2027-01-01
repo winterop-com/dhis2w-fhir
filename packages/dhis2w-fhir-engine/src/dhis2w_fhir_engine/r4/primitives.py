@@ -48,12 +48,12 @@ _MINUTE_ONLY_TIME_PARTS = 2
 
 def is_fhir_date(value: str) -> bool:
     """Check an R4 `date`: the lexical shape, then the calendar at whatever precision it carries."""
-    return bool(FHIR_DATE_PATTERN.match(value)) and is_calendar_date(value)
+    return bool(FHIR_DATE_PATTERN.fullmatch(value)) and is_calendar_date(value)
 
 
 def is_fhir_time(value: str) -> bool:
     """Check an R4 `time`: the lexical shape, then a real reading of the clock (`24:00:00` is not one)."""
-    if not FHIR_TIME_PATTERN.match(value):
+    if not FHIR_TIME_PATTERN.fullmatch(value):
         return False
     try:
         datetime.time.fromisoformat(value)
@@ -69,7 +69,7 @@ def is_fhir_date_time(value: str) -> bool:
     carrying a time clears the calendar, the clock, and the zone in one parse, and then its
     offset is bounded, which the stdlib leaves open all the way to a full day either side.
     """
-    if not FHIR_DATE_TIME_PATTERN.match(value):
+    if not FHIR_DATE_TIME_PATTERN.fullmatch(value):
         return False
     if "T" not in value:
         return is_calendar_date(value)

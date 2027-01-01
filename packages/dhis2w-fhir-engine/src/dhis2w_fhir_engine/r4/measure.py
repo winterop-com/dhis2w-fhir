@@ -10,6 +10,7 @@ Classes:
     MeasureEvaluator: Main class for evaluating measures
 """
 
+import json
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta, tzinfo
 from enum import Enum
@@ -307,6 +308,15 @@ class PopulationCount(BaseModel):
     type: PopulationType
     count: int = 0
     patients: list[str] = Field(default_factory=list)
+
+
+def _stratum_key(value: Any) -> Any:
+    """What equal stratifier values share: the value itself, or its JSON when it is a list or a structure."""
+    try:
+        hash(value)
+    except TypeError:
+        return json.dumps(value, sort_keys=True, default=str)
+    return value
 
 
 class StratifierResult(BaseModel):
@@ -674,11 +684,20 @@ class MeasureEvaluator:
         patient_id = ingested.get("id", "unknown")
         result = PatientResult(patient_id=patient_id)
 
-        # Update data source if provided
-        if data_source:
+        own_source = self._evaluator._data_source
+        if data_source is not None:
             self._evaluator._data_source = data_source
+        try:
+            self._evaluate_groups(result, ingested, parameters)
+        finally:
+            self._evaluator._data_source = own_source
+        return result
 
-        # Evaluate each population
+    def _evaluate_groups(
+        self, result: PatientResult, ingested: dict[str, Any], parameters: dict[str, Any] | None
+    ) -> None:
+        """Evaluate every population and stratifier for one patient into the patient's result."""
+        patient_id = result.patient_id
         for group in self._groups:
             group_result = result.group(group.id)
 
@@ -731,8 +750,6 @@ class MeasureEvaluator:
                             message=repr(error),
                         )
                     )
-
-        return result
 
     def evaluate_population(
         self,
@@ -797,18 +814,19 @@ class MeasureEvaluator:
                     for patient_result in report.patient_results:
                         strat_value = patient_result.stratifier_values_for(group.id).get(stratifier)
 
-                        if strat_value not in strat_results:
-                            strat_results[strat_value] = StratifierResult(value=strat_value)
+                        stratum = _stratum_key(strat_value)
+                        if stratum not in strat_results:
+                            strat_results[stratum] = StratifierResult(value=strat_value)
                             # Initialize population counts for this stratum
                             for population in group.populations:
-                                strat_results[strat_value].populations[population.type.value] = PopulationCount(
+                                strat_results[stratum].populations[population.type.value] = PopulationCount(
                                     type=population.type
                                 )
 
                         # Count patient in stratum populations
                         for pop_type, in_pop in patient_result.populations_for(group.id).items():
                             if in_pop:
-                                pop_count = strat_results[strat_value].populations.get(pop_type)
+                                pop_count = strat_results[stratum].populations.get(pop_type)
                                 if pop_count:
                                     pop_count.count += 1
                                     pop_count.patients.append(patient_result.patient_id)

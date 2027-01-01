@@ -97,7 +97,7 @@ class CodingResolver(BaseModel):
     def from_code_system_json(cls, body: dict[str, Any]) -> CodingResolver | None:
         """Read one served CodeSystem into a resolver, or None when it is not one this facade can read."""
         try:
-            code_system = CodeSystem.model_validate(body)
+            code_system = CodeSystem.read_document(body)
         except ValidationError:
             return None
         if not code_system.url:

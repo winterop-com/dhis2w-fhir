@@ -36,6 +36,7 @@ from .service import (
     FHIRTerminologyService,
     InMemoryTerminologyService,
     TerminologyService,
+    TerminologyServiceError,
 )
 
 __all__ = [
@@ -56,6 +57,7 @@ __all__ = [
     "MemberOfResponse",
     # Services
     "TerminologyService",
+    "TerminologyServiceError",
     "InMemoryTerminologyService",
     "FHIRTerminologyService",
 ]

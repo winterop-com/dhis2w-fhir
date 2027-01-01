@@ -505,6 +505,12 @@ Seven findings are stated and stored, whatever the server's strictness dial:
 - **a code matched by a fall-back** - an answer sent as a DHIS2 option UID or
   DHIS2 code where the contract asks for the concept code.
 
+### The form's version, and items inside answers
+
+`QuestionnaireResponse.questionnaire` may end in `|version`. It has to be the version served, when
+the served form states one. Items inside an answer (`answer.item`) are refused, because no question
+of a generated form has questions of its own.
+
 ### What `--strict-codes` turns into a refusal
 
 The operator's dial, off by default, promotes exactly five findings from

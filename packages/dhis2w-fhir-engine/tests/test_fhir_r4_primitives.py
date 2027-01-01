@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
+from dhis2w_fhir_engine.facade import names
 from dhis2w_fhir_engine.r4.primitives import (
     FHIR_DATE_PATTERN,
     FHIR_DATE_TIME_PATTERN,
@@ -164,3 +167,21 @@ def test_the_patterns_check_the_shape_and_nothing_more() -> None:
     assert FHIR_DATE_PATTERN.match("2026-99-99") is not None
     assert FHIR_TIME_PATTERN.match("25:99:99") is not None
     assert FHIR_DATE_TIME_PATTERN.match("2026-99-99T25:99:99Z") is not None
+
+
+@pytest.mark.parametrize(
+    ("accepts", "value"),
+    [
+        (is_fhir_date, "2024-05"),
+        (is_fhir_date_time, "2024"),
+        (is_fhir_time, "10:30:00"),
+        (names.is_valid_fhir_code, "abc"),
+        (names.is_valid_fhir_id, "abc"),
+        (names.is_fhir_name, "Abc"),
+        (names.is_dhis2_uid, "abcdefghijk"),
+    ],
+)
+def test_a_trailing_line_break_is_part_of_the_value(accepts: Callable[[str], bool], value: str) -> None:
+    """A value ending in a line break is not the value without it."""
+    assert accepts(value)
+    assert not accepts(f"{value}\n")

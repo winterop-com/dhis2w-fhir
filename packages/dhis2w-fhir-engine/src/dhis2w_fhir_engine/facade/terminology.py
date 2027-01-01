@@ -42,7 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from dhis2w_fhir_engine.facade.log import LOGGER_NAME
 from dhis2w_fhir_engine.facade.store import ResourceStore
-from dhis2w_fhir_engine.r4 import InMemoryTerminologyService, ValidateCodeRequest
+from dhis2w_fhir_engine.r4 import InMemoryTerminologyService, TerminologyServiceError, ValidateCodeRequest
 
 #: The two resource types this surface reads out of the store.
 CODE_SYSTEM_RESOURCE_TYPE = "CodeSystem"
@@ -324,7 +324,10 @@ class TerminologyState(BaseModel):
                 valueset=valueset,
                 message=f"this server publishes no ValueSet under `{valueset}`",
             )
-        answered = self.service.validate_code(ValidateCodeRequest(url=valueset, code=code, system=system))
+        try:
+            answered = self.service.validate_code(ValidateCodeRequest(url=valueset, code=code, system=system))
+        except TerminologyServiceError:
+            return self._in_a_whole_system(code, system, valueset, held)
         if answered.result:
             # The engine answers a display only when the caller supplied one, so the published system
             # is what names the code - which is most of what makes a validation worth reading.

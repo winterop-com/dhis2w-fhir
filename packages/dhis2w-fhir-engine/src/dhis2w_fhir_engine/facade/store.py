@@ -256,7 +256,7 @@ class ResourceStore(BaseModel):
             if entry.resource_type != CONCEPT_MAP_RESOURCE_TYPE:
                 continue
             try:
-                parsed.append(ConceptMap.model_validate(entry.body))
+                parsed.append(ConceptMap.read_document(entry.body))
             except ValidationError as error:
                 logger.warning("%s: ConceptMap holds elements this server cannot read (%s)", entry.source, error)
         return tuple(parsed)
