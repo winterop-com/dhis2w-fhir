@@ -245,6 +245,13 @@ class TestDateRangeFilter:
         resource: dict[str, Any] = {"resourceType": "Encounter", "id": "e1", "period": period}
         assert data_source._matches_date_range(resource, "period", date_range) is expected
 
+    def test_a_period_starting_at_an_open_end_is_outside_the_range(self) -> None:
+        date_range: CQLInterval[FHIRDate] = CQLInterval(
+            low=FHIRDate(year=2023, month=1, day=1), high=FHIRDate(year=2024, month=1, day=1), high_closed=False
+        )
+        new_year: dict[str, Any] = {"resourceType": "Encounter", "id": "e1", "period": {"start": "2024-01-01"}}
+        assert InMemoryDataSource()._matches_date_range(new_year, "period", date_range) is False
+
 
 class TestInMemoryRetrieve:
     """Tests for InMemoryDataSource.retrieve."""

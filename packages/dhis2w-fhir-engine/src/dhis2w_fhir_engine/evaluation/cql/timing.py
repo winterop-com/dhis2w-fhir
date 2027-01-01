@@ -22,8 +22,8 @@ from pydantic import BaseModel, ConfigDict
 from dhis2w_fhir_engine.evaluation.exceptions import CQLError
 from dhis2w_fhir_engine.generated.cql.cqlParser import cqlParser
 
+from ..points import Edge, add_duration, compare_points, duration_unit, is_temporal
 from ..types import Quantity
-from .points import Edge, add_duration, compare_points, duration_unit, is_temporal
 from .types import CQLInterval, all_of
 
 

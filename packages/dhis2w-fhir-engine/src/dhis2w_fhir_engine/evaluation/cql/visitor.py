@@ -18,6 +18,11 @@ from typing import TYPE_CHECKING, Any
 from ...generated.cql.cqlParser import cqlParser
 from ...generated.cql.cqlVisitor import cqlVisitor
 from ..exceptions import CQLError
+from ..points import (
+    boundaries_crossed,
+    predecessor,
+    successor,
+)
 from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 from .context import CQLContext
 from .fhir_values import CHOICE_ELEMENT_NAMES, declared_value, member_of, system_value
@@ -36,11 +41,6 @@ from .library import (
 )
 from .literals import unquoted
 from .operators import CQLOperators, coerce_temporal_operands, ordered_by
-from .points import (
-    boundaries_crossed,
-    predecessor,
-    successor,
-)
 from .timing import quantity_of_phrase, read_timing_phrase
 from .types import CQLCode, CQLConcept, CQLInterval, CQLRatio, CQLTuple
 
@@ -85,6 +85,17 @@ def _members_of(item: Any, name: str) -> list[Any]:
 def _is_descending(direction: Any) -> bool:
     """Report whether a sort direction is `desc` or `descending`."""
     return direction is not None and _node_text(direction).lower().startswith("desc")
+
+
+def _stated[Moment](moment: Moment | None, literal: Any) -> Moment:
+    """Return the date or time a literal states.
+
+    Raises:
+        CQLError: There is no such date or time, `@2012-02-30`
+    """
+    if moment is None:
+        raise CQLError(f"There is no date or time {_node_text(literal)}")
+    return moment
 
 
 class CQLEvaluatorVisitor(CQLOperators, cqlVisitor):
@@ -428,20 +439,19 @@ class CQLEvaluatorVisitor(CQLOperators, cqlVisitor):
             text = text[:-1]
         return int(text)
 
-    def visitDateTimeLiteral(self, ctx: cqlParser.DateTimeLiteralContext) -> FHIRDateTime | None:
+    def visitDateTimeLiteral(self, ctx: cqlParser.DateTimeLiteralContext) -> FHIRDateTime:
         """Visit a datetime literal (@YYYY-MM-DDThh:mm:ss)."""
-        text = ctx.getText()
-        return FHIRDateTime.parse(text)
+        return _stated(FHIRDateTime.parse(ctx.getText()), ctx)
 
-    def visitDateLiteral(self, ctx: cqlParser.DateLiteralContext) -> FHIRDate | None:
+    def visitDateLiteral(self, ctx: cqlParser.DateLiteralContext) -> FHIRDate:
         """Visit a date literal (@YYYY-MM-DD)."""
         text = ctx.getText()
         # Remove @ prefix
         if text.startswith("@"):
             text = text[1:]
-        return FHIRDate.parse(text)
+        return _stated(FHIRDate.parse(text), ctx)
 
-    def visitTimeLiteral(self, ctx: cqlParser.TimeLiteralContext) -> FHIRTime | None:
+    def visitTimeLiteral(self, ctx: cqlParser.TimeLiteralContext) -> FHIRTime:
         """Visit a time literal (@Thh:mm:ss)."""
         text = ctx.getText()
         # Remove @T prefix
@@ -449,7 +459,7 @@ class CQLEvaluatorVisitor(CQLOperators, cqlVisitor):
             text = text[2:]
         elif text.startswith("@"):
             text = text[1:]
-        return FHIRTime.parse(text)
+        return _stated(FHIRTime.parse(text), ctx)
 
     def visitQuantityLiteral(self, ctx: cqlParser.QuantityLiteralContext) -> Quantity:
         """Visit a quantity literal (e.g., 10 'mg')."""

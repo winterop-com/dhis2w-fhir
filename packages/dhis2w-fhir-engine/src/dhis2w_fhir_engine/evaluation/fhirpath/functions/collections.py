@@ -5,12 +5,13 @@ from typing import Any
 from ...context import EvaluationContext
 from ...distinct import distinct_values
 from ...functions import FunctionRegistry
+from .comparison import equality_key, same_item
 
 
 @FunctionRegistry.register("distinct")
 def fn_distinct(ctx: EvaluationContext, collection: list[Any]) -> list[Any]:
     """Returns collection with duplicates removed."""
-    return distinct_values(collection, _deep_equals)
+    return distinct_values(collection, same_item, equality_key)
 
 
 @FunctionRegistry.register("isDistinct")
@@ -45,7 +46,7 @@ def fn_intersect(ctx: EvaluationContext, left: list[Any], right: Any) -> list[An
     result = []
     for item in left:
         for r_item in right_list:
-            if _deep_equals(item, r_item):
+            if same_item(item, r_item):
                 result.append(item)
                 break
     distinct: list[Any] = fn_distinct(ctx, result)
@@ -60,7 +61,7 @@ def fn_exclude(ctx: EvaluationContext, left: list[Any], right: Any) -> list[Any]
     for item in left:
         found = False
         for r_item in right_list:
-            if _deep_equals(item, r_item):
+            if same_item(item, r_item):
                 found = True
                 break
         if not found:
@@ -94,7 +95,7 @@ def fn_subset_of(ctx: EvaluationContext, left: list[Any], right: Any) -> list[bo
     for item in left:
         found = False
         for r_item in right_list:
-            if _deep_equals(item, r_item):
+            if same_item(item, r_item):
                 found = True
                 break
         if not found:
@@ -133,38 +134,3 @@ def fn_sort(ctx: EvaluationContext, collection: list[Any], *args: Any) -> list[A
     # This is handled specially in the visitor for lazy evaluation
     # For now, just return the collection (will be handled by visitor)
     return collection
-
-
-def _unwrap_value(value: Any) -> Any:
-    """Unwrap a potentially wrapped FHIR primitive value."""
-    from ..visitor import _PrimitiveWithExtension
-
-    if isinstance(value, _PrimitiveWithExtension):
-        return value.value
-    return value
-
-
-def _deep_equals(a: Any, b: Any) -> bool:
-    """Deep equality check for FHIRPath values."""
-    # Unwrap primitive wrappers
-    a = _unwrap_value(a)
-    b = _unwrap_value(b)
-
-    if type(a) is not type(b):
-        # Special case for int/float comparison
-        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-            return a == b
-        return False
-
-    if isinstance(a, dict):
-        if set(a.keys()) != set(b.keys()):
-            return False
-        return all(_deep_equals(a[k], b[k]) for k in a)
-
-    if isinstance(a, list):
-        if len(a) != len(b):
-            return False
-        return all(_deep_equals(a[i], b[i]) for i in range(len(a)))
-
-    equal: bool = a == b
-    return equal

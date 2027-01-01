@@ -22,7 +22,10 @@ from typing import Any
 from ...context import EvaluationContext
 from ...exceptions import FHIRPathError
 from ...functions import FunctionRegistry
+from ...points import is_temporal
 from ...types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
+from ..values import system_value, temporal_value
+from .comparison import compare
 
 _NUMBER = "number"
 _QUANTITY = "Quantity"
@@ -32,13 +35,6 @@ _ADDABLE_KINDS = frozenset({_NUMBER, _QUANTITY})
 
 _ORDERED_KINDS = frozenset({_NUMBER, _QUANTITY, "String", "Date", "DateTime", "Time"})
 """What `min()` and `max()` take: everything section 7 lists comparison semantics for."""
-
-
-def _unwrap_value(value: Any) -> Any:
-    """Read the number out of a FHIR primitive that carries its own extensions."""
-    from ..visitor import _underlying_value
-
-    return _underlying_value(value)
 
 
 def _kind_of(value: Any) -> str:
@@ -65,8 +61,10 @@ def _kind_of(value: Any) -> str:
 
 
 def _checked_values(function_name: str, collection: list[Any], accepted_kinds: frozenset[str]) -> list[Any]:
-    """Unwrap a non-empty collection and refuse a mixed one, or one of a type this aggregate has no rule for."""
-    values = [_unwrap_value(item) for item in collection]
+    """Read a non-empty collection, and refuse a mixed one or one of a type this aggregate has no rule for."""
+    values = [system_value(item) for item in collection]
+    if any(is_temporal(value) for value in values):
+        values = [temporal_value(item) or value for item, value in zip(collection, values, strict=True)]
     kinds = sorted({_kind_of(value) for value in values})
     if len(kinds) > 1:
         raise FHIRPathError(f"{function_name}() takes one type across the collection, and this one mixes {kinds}")
@@ -75,26 +73,15 @@ def _checked_values(function_name: str, collection: list[Any], accepted_kinds: f
     return values
 
 
-def _one_unit(function_name: str, quantities: list[Quantity]) -> str:
-    """Return the single unit the quantities share, refusing a collection that carries more than one.
-
-    Adding two quantities is the `+` operator's rule - same unit or nothing - and these two functions
-    are that operator applied down a collection, so they hold to the same rule rather than converting
-    silently. `min()` and `max()` compare instead of add, and comparison does convert.
-    """
-    units = sorted({quantity.unit for quantity in quantities})
-    if len(units) > 1:
-        raise FHIRPathError(f"{function_name}() adds quantities in one unit, and this collection carries {units}")
-    return units[0]
-
-
-def _numeric_total(values: list[Any]) -> Any:
-    """Add a numeric collection, keeping Integer arithmetic exact and lifting anything else to Decimal or float."""
-    if all(isinstance(value, int) for value in values):
-        return sum(values)
-    if any(isinstance(value, Decimal) for value in values):
-        return sum((Decimal(str(value)) for value in values), Decimal(0))
-    return sum(float(value) for value in values)
+def _quantity_total(function_name: str, quantities: list[Quantity]) -> Quantity:
+    """Add quantities as `+` does, in the finest unit among them, and refuse ones that measure different things."""
+    total = quantities[0]
+    for quantity in quantities[1:]:
+        combined = total.combined_with(quantity)
+        if combined is None:
+            raise FHIRPathError(f"{function_name}() cannot add '{quantity.unit}' to '{total.unit}'")
+        total = combined
+    return total
 
 
 def _decimal_total(values: list[Any]) -> Decimal:
@@ -109,10 +96,8 @@ def fn_sum(ctx: EvaluationContext, collection: list[Any]) -> list[Any]:
         return []
     values = _checked_values("sum", collection, _ADDABLE_KINDS)
     if isinstance(values[0], Quantity):
-        quantities: list[Quantity] = values
-        unit = _one_unit("sum", quantities)
-        return [Quantity(value=sum((quantity.value for quantity in quantities), Decimal(0)), unit=unit)]
-    return [_numeric_total(values)]
+        return [_quantity_total("sum", values)]
+    return [sum(values) if all(isinstance(value, int) for value in values) else _decimal_total(values)]
 
 
 @FunctionRegistry.register("avg")
@@ -123,32 +108,41 @@ def fn_avg(ctx: EvaluationContext, collection: list[Any]) -> list[Any]:
     values = _checked_values("avg", collection, _ADDABLE_KINDS)
     count = Decimal(len(values))
     if isinstance(values[0], Quantity):
-        quantities: list[Quantity] = values
-        unit = _one_unit("avg", quantities)
-        total = sum((quantity.value for quantity in quantities), Decimal(0))
-        return [Quantity(value=total / count, unit=unit)]
+        total = _quantity_total("avg", values)
+        return [Quantity(value=total.value / count, unit=total.unit)]
     return [_decimal_total(values) / count]
+
+
+def _extreme(function_name: str, collection: list[Any], direction: int) -> list[Any]:
+    """Return the item no other is beyond in one direction.
+
+    Raises:
+        FHIRPathError: Two of the items have no order between them
+    """
+    if not collection:
+        return []
+    values = _checked_values(function_name, collection, _ORDERED_KINDS)
+    furthest = 0
+    for index in range(1, len(collection)):
+        order = compare(collection[index], collection[furthest])
+        if order is None and isinstance(values[index], str):
+            order = compare(values[index], values[furthest])
+        if order is None:
+            raise FHIRPathError(
+                f"{function_name}() cannot order this collection: {values[index]} and {values[furthest]} do not compare"
+            )
+        if order * direction > 0:
+            furthest = index
+    return [values[furthest]]
 
 
 @FunctionRegistry.register("min")
 def fn_min(ctx: EvaluationContext, collection: list[Any]) -> list[Any]:
     """Returns the smallest item under the comparison rules for its type, and empty for an empty collection."""
-    if not collection:
-        return []
-    values = _checked_values("min", collection, _ORDERED_KINDS)
-    try:
-        return [min(values)]
-    except TypeError as error:
-        raise FHIRPathError(f"min() cannot order this collection: {error}") from error
+    return _extreme("min", collection, -1)
 
 
 @FunctionRegistry.register("max")
 def fn_max(ctx: EvaluationContext, collection: list[Any]) -> list[Any]:
     """Returns the largest item under the comparison rules for its type, and empty for an empty collection."""
-    if not collection:
-        return []
-    values = _checked_values("max", collection, _ORDERED_KINDS)
-    try:
-        return [max(values)]
-    except TypeError as error:
-        raise FHIRPathError(f"max() cannot order this collection: {error}") from error
+    return _extreme("max", collection, 1)

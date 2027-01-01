@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING, Any
 
 from dhis2w_fhir_engine.evaluation.exceptions import CQLError
 
+from ...points import compare_points
 from ...types import Quantity
 from ..fhir_values import point_value, system_value
-from ..points import compare_points
 
 if TYPE_CHECKING:
     from .registry import FunctionRegistry

@@ -28,14 +28,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..evaluation.context import EvaluationContext
 from ..evaluation.exceptions import FHIRPathError
 from ..evaluation.fhirpath import FHIRPathEvaluator, unwrap_primitives
-from ..evaluation.fhirpath.visitor import typed_primitive
+from ..evaluation.fhirpath.values import typed_primitive
 from ..ingest import ResourceInput, as_resource_dict
 from .binding import STRUCTURE_DEFINITION_BASE
 
 _LOADED_TYPES = ("StructureDefinition", "ValueSet", "CodeSystem")
 
 #: Keys a parsed document may carry that no definition names: the type marker the evaluator leaves on a choice.
-_UNDEFINED_KEYS = frozenset({"resourceType", "_fhir_type", "fhir_comments"})
+_UNDEFINED_KEYS = frozenset({"resourceType", "fhir_comments"})
 
 #: The primitives whose published regex is worth holding a value to. The others admit nearly any string.
 _FORMATTED_PRIMITIVES = frozenset({"code", "date", "dateTime", "id", "instant", "oid", "time", "uuid"})
@@ -43,6 +43,14 @@ _NUMBER_PRIMITIVES = frozenset({"decimal", "integer", "positiveInt", "unsignedIn
 #: Invariants R4 publishes with a mistake, by the expression as published, and as they are meant.
 _CORRECTED_INVARIANTS = {
     "operator = 'exists' implies (answer is Boolean)": "operator = 'exists' implies (answer is boolean)",
+    # ref-1 is about a local reference, and has no answer for one that only displays a name.
+    (
+        "reference.startsWith('#').not() or "
+        "(reference.substring(1).trace('url') in %rootResource.contained.id.trace('ids'))"
+    ): (
+        "reference.exists() implies (reference.startsWith('#').not() or "
+        "(reference.substring(1) in %rootResource.contained.id))"
+    ),
 }
 _REGEX_EXTENSION_URL = "http://hl7.org/fhir/StructureDefinition/regex"
 

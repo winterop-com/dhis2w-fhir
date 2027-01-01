@@ -1,694 +1,180 @@
 """Comparison functions and operators."""
 
+from collections.abc import Hashable
 from decimal import Decimal
 from typing import Any
 
 from ...context import EvaluationContext
+from ...distinct import equality_bucket
 from ...functions import FunctionRegistry
-from ...types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
+from ...points import compare_points, components_of, is_temporal
+from ...types import FHIRDateTime, FHIRTime, Quantity
+from ..values import is_number, operand_pair, states_a_quantity, system_value, temporal_value
+
+#: The UCUM unit each calendar duration is equivalent to, though not equal.
+_EQUIVALENT_UNITS = {"year": "a", "years": "a", "month": "mo", "months": "mo"}
 
 
-def _normalize_for_comparison(value: Any) -> Any:
-    """Normalize a value for comparison.
-
-    Converts date strings to FHIRDate/FHIRDateTime for proper comparison.
-    Also unwraps _PrimitiveWithExtension wrappers.
-    Converts FHIR Quantity dicts to Quantity objects.
-    """
-    # Import here to avoid circular imports
-    from ..visitor import _PrimitiveWithExtension
-
-    # Unwrap primitive wrappers
-    if isinstance(value, _PrimitiveWithExtension):
-        value = value.value
-
-    # Convert FHIR Quantity dict to Quantity object
-    if isinstance(value, dict) and "value" in value and ("unit" in value or "code" in value):
-        qty_value = value.get("value")
-        # Prefer 'code' (UCUM code) over 'unit' (human-readable)
-        qty_unit = value.get("code") or value.get("unit") or "1"
-        if qty_value is not None:
-            return Quantity(value=Decimal(str(qty_value)), unit=qty_unit)
-
-    if isinstance(value, str):
-        # Try to parse as date or datetime
-        if "T" in value or len(value) > 10:
-            # Might be a datetime
-            try:
-                result = FHIRDateTime.parse(value)
-                if result is not None:
-                    return result
-            except (ValueError, AttributeError):
-                pass
-        # Try as date (only if looks like a date pattern: YYYY or YYYY-MM or YYYY-MM-DD)
-        if len(value) >= 4 and value[:4].isdigit():
-            try:
-                date_result = FHIRDate.parse(value)
-                if date_result is not None:
-                    return date_result
-            except (ValueError, AttributeError):
-                pass
+def _single(value: Any) -> Any:
+    """Return the item of a collection of one, None for an empty one, and a list of several as it is."""
+    if isinstance(value, list) and len(value) < 2:
+        return value[0] if value else None
     return value
 
 
-def equals(left: Any, right: Any) -> bool | None:
-    """FHIRPath equality comparison.
+def _order_of_moments(left: Any, right: Any) -> int | None:
+    """Compare two dates, dateTimes or times, or return None where what they state does not decide it.
 
-    Returns None if either operand is empty/null.
-    Collections must be singletons for comparison - different sizes = False.
+    A DateTime that names its timezone and one that does not are not known to be in the same one. A Date
+    has no timezone, and is compared with the day a DateTime is written with.
     """
+    if isinstance(left, FHIRTime) != isinstance(right, FHIRTime):
+        return None
+    zones = [moment.tz_offset if isinstance(moment, FHIRDateTime) else None for moment in (left, right)]
+    if bool(zones[0]) != bool(zones[1]):
+        hours = [moment.hour if isinstance(moment, FHIRDateTime) else None for moment in (left, right)]
+        if None not in hours:
+            return None
+        left, right = (
+            moment.model_copy(update={"tz_offset": None}) if isinstance(moment, FHIRDateTime) else moment
+            for moment in (left, right)
+        )
+    return compare_points(left, right, decimal_seconds=True)
+
+
+def _same_element(left: Any, right: Any) -> bool:
+    """Compare two elements of a document child by child, without reading what they stand for."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same_element(child, right[name]) for name, child in left.items())
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_same_element(*pair) for pair in zip(left, right, strict=True))
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    return bool(left == right)
+
+
+def _equal_items(left: Any, right: Any) -> bool | None:
+    """Compare two items for equality: None where neither value decides it."""
+    first, second = operand_pair(left, right)
+    if is_temporal(first) and is_temporal(second):
+        if isinstance(first, FHIRTime) != isinstance(second, FHIRTime):
+            return False
+        order = _order_of_moments(first, second)
+        return None if order is None else order == 0
+    if isinstance(first, Quantity) and isinstance(second, Quantity):
+        magnitudes = first.comparable_with(second)
+        return None if magnitudes is None else magnitudes[0] == magnitudes[1]
+    if isinstance(first, Quantity) != isinstance(second, Quantity):
+        # What is left a document element while the other is an amount states a bound, `<5 mg`
+        return None if states_a_quantity(first) or states_a_quantity(second) else False
+    return _same_element(first, second)
+
+
+def equals(left: Any, right: Any) -> bool | None:
+    """Compare two items or collections with `=`: in order, and None where it is unknown.
+
+    Collections of different sizes are not equal, and an empty one makes the answer empty.
+    """
+    left, right = _single(left), _single(right)
     if left is None or right is None:
         return None
-
-    # Handle lists
-    if isinstance(left, list):
-        if not left:
-            return None
-        if len(left) > 1:
-            # Multi-element collection on left side
-            if isinstance(right, list):
-                if not right:
-                    return None
-                if len(right) != len(left):
-                    return False
-                # Compare element by element; the length check above guarantees equal lengths
-                for l_item, r_item in zip(left, right, strict=True):
-                    result = _equals_single(l_item, r_item)
-                    if result is None:
-                        return None  # Incomparable items
-                    if not result:
-                        return False
-                return True
-            return False  # Can't compare multi-element with singleton
-        left = left[0]
-
-    if isinstance(right, list):
-        if not right:
-            return None
-        if len(right) > 1:
-            return False  # Can't compare singleton with multi-element
-        right = right[0]
-
-    return _equals_single(left, right)
-
-
-def _equals_single(left: Any, right: Any) -> bool | None:
-    """Compare two single values for equality.
-
-    Returns:
-        True if equal, False if not equal, None if incomparable (different precision).
-    """
-    # Normalize date strings to FHIRDate/FHIRDateTime
-    left = _normalize_for_comparison(left)
-    right = _normalize_for_comparison(right)
-
-    # Handle date/datetime cross-comparison with precision check
-    if isinstance(left, FHIRDate) and isinstance(right, FHIRDateTime):
-        # Date has precision only to day, datetime may have time components
-        # If datetime has time components, they have different precision → None
-        if right.hour is not None:
-            return None  # Incomparable precision
-        # Compare date parts only
-        return left.year == right.year and left.month == right.month and left.day == right.day
-
-    if isinstance(left, FHIRDateTime) and isinstance(right, FHIRDate):
-        # Same as above, reversed
-        if left.hour is not None:
-            return None  # Incomparable precision
-        return left.year == right.year and left.month == right.month and left.day == right.day
-
-    # Type-specific comparison
-    if type(left) is not type(right):
-        # Different types are not equal (with some exceptions)
-        # int, float, and Decimal can be compared
-        if isinstance(left, (int, float, Decimal)) and isinstance(right, (int, float, Decimal)):
-            return float(left) == float(right)
+    if not isinstance(left, list) and not isinstance(right, list):
+        return _equal_items(left, right)
+    if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
         return False
+    answers = [_equal_items(*pair) for pair in zip(left, right, strict=True)]
+    if False in answers:
+        return False
+    return None if None in answers else True
 
-    # Special handling for FHIRDateTime precision and timezone
-    if isinstance(left, FHIRDateTime) and isinstance(right, FHIRDateTime):
-        # Check timezone compatibility - one has tz, other doesn't = incomparable
-        left_has_tz = left.tz_offset is not None
-        right_has_tz = right.tz_offset is not None
-        if left_has_tz != right_has_tz:
-            return None  # Incomparable
 
-        # If both have timezones, compare normalized UTC tuples
-        if left_has_tz and right_has_tz:
-            return left._to_utc_tuple() == right._to_utc_tuple()
+def same_item(left: Any, right: Any) -> bool:
+    """Whether two items are one for `in`, `|`, `distinct()` and the functions beside them."""
+    return _equal_items(left, right) is True
 
-        # Check time precision compatibility
-        # second=None vs second=explicit is incomparable (different precision)
-        # But millisecond=None vs millisecond=0 is comparable (same moment)
-        left_has_second = left.second is not None
-        right_has_second = right.second is not None
-        if left_has_second != right_has_second:
-            return None  # Incomparable - different time precision
 
-        # Compare with millisecond normalization (None == 0 for semantic equivalence)
-        return (
-            left.year == right.year
-            and left.month == right.month
-            and left.day == right.day
-            and left.hour == right.hour
-            and left.minute == right.minute
-            and left.second == right.second
-            and (left.millisecond or 0) == (right.millisecond or 0)
-        )
-
-    # Special handling for FHIRTime precision
-    if isinstance(left, FHIRTime) and isinstance(right, FHIRTime):
-        # Check time precision compatibility
-        # second=None vs second=explicit is incomparable
-        # But millisecond=None vs millisecond=0 is comparable
-        left_has_second = left.second is not None
-        right_has_second = right.second is not None
-        if left_has_second != right_has_second:
-            return None  # Incomparable - different time precision
-
-        # Compare with millisecond normalization (None == 0 for semantic equivalence)
-        return (
-            left.hour == right.hour
-            and (left.minute or 0) == (right.minute or 0)
-            and left.second == right.second
-            and (left.millisecond or 0) == (right.millisecond or 0)
-        )
-
-    # Special handling for FHIRDate precision
-    if isinstance(left, FHIRDate) and isinstance(right, FHIRDate):
-        # Different precision levels are incomparable
-        left_has_month = left.month is not None
-        right_has_month = right.month is not None
-        left_has_day = left.day is not None
-        right_has_day = right.day is not None
-
-        if left_has_month != right_has_month or left_has_day != right_has_day:
-            return None  # Incomparable precision
-
-        return left == right
-
-    # Special handling for Quantity - incompatible units return None (incomparable)
-    if isinstance(left, Quantity) and isinstance(right, Quantity):
-        result = left.comparable_with(right)
-        if result is None:
-            return None  # Incomparable units
-        return result[0] == result[1]
-
-    equal: bool = left == right
-    return equal
+def equality_key(item: Any) -> Hashable:
+    """Return an item in the form its equals share, so that de-duplication compares only what can be equal."""
+    moment = temporal_value(item)
+    if moment is not None:
+        *stated, millisecond = components_of(moment)
+        return ("moment", *stated, millisecond or 0)
+    return equality_bucket(system_value(item))
 
 
 def equivalent(left: Any, right: Any) -> bool:
-    """FHIRPath equivalence comparison (~).
+    """Compare two items or collections with `~`: in any order, and never unknown.
 
-    Empty collections are equivalent to empty collections.
-    Comparison is case-insensitive for strings.
-    For quantities, uses precision-based comparison after unit conversion.
-    For collections, order does not matter (set-based comparison).
+    Strings compare without case and with every whitespace character alike, and numbers at the precision of
+    the less precise.
     """
-    # Handle lists - compare as sets (order doesn't matter)
-    if isinstance(left, list) and isinstance(right, list):
-        if len(left) != len(right):
-            return False
-        if not left and not right:
-            return True  # Both empty
-        # For each element in left, find a matching element in right
-        # This is O(n^2) but collections are typically small
-        right_matched = [False] * len(right)
-        for l_item in left:
-            found = False
-            for i, r_item in enumerate(right):
-                if not right_matched[i] and equivalent(l_item, r_item):
-                    right_matched[i] = True
-                    found = True
-                    break
-            if not found:
-                return False
-        return True
-
-    # Unwrap single-element lists
-    if isinstance(left, list):
-        left = left[0] if len(left) == 1 else (left if left else None)
-    if isinstance(right, list):
-        right = right[0] if len(right) == 1 else (right if right else None)
-
-    # If one is still a list (multi-element) and other is not, they're not equivalent
-    if isinstance(left, list) or isinstance(right, list):
-        return False
-
-    # Both empty/null are equivalent
-    if left is None and right is None:
-        return True
+    left, right = _single(left), _single(right)
     if left is None or right is None:
-        return False
-
-    # Normalize values (convert FHIR quantity dicts to Quantity objects)
-    left = _normalize_for_comparison(left)
-    right = _normalize_for_comparison(right)
-
-    # String comparison is case-insensitive
-    if isinstance(left, str) and isinstance(right, str):
-        return left.lower() == right.lower()
-
-    # Decimal equivalence with precision-based comparison
-    if isinstance(left, (int, float, Decimal)) and isinstance(right, (int, float, Decimal)):
-        return _decimal_equivalent(left, right)
-
-    # Quantity equivalence with precision-based comparison
-    if isinstance(left, Quantity) and isinstance(right, Quantity):
-        return _quantity_equivalent(left, right)
-
-    # DateTime equivalence with timezone and precision handling
-    if isinstance(left, FHIRDateTime) and isinstance(right, FHIRDateTime):
-        return _datetime_equivalent(left, right)
-
-    # Time equivalence with precision handling
-    if isinstance(left, FHIRTime) and isinstance(right, FHIRTime):
-        return _time_equivalent(left, right)
-
-    equivalent_values: bool = left == right
-    return equivalent_values
-
-
-def _decimal_equivalent(left: int | float | Decimal, right: int | float | Decimal) -> bool:
-    """Check if two decimal values are equivalent using precision-based comparison."""
-    left_dec = Decimal(str(left))
-    right_dec = Decimal(str(right))
-
-    # Get precision of both values
-    left_precision = _get_quantity_precision(left_dec)
-    right_precision = _get_quantity_precision(right_dec)
-
-    # Use the minimum precision (least precise value determines tolerance)
-    min_precision = min(left_precision, right_precision)
-
-    # Calculate tolerance based on precision
-    tolerance = Decimal("0.5") * (Decimal(10) ** (-min_precision))
-
-    return abs(left_dec - right_dec) <= tolerance
-
-
-def _datetime_equivalent(left: FHIRDateTime, right: FHIRDateTime) -> bool:
-    """Check if two FHIRDateTime values are equivalent."""
-    left_has_tz = left.tz_offset is not None
-    right_has_tz = right.tz_offset is not None
-
-    # Mixed timezone awareness - not equivalent
-    if left_has_tz != right_has_tz:
-        return False
-
-    # Both have timezones - compare in UTC
-    if left_has_tz and right_has_tz:
-        return left._to_utc_tuple() == right._to_utc_tuple()
-
-    # Neither has timezone - compare with millisecond normalization
-    return (
-        left.year == right.year
-        and left.month == right.month
-        and left.day == right.day
-        and left.hour == right.hour
-        and left.minute == right.minute
-        and left.second == right.second
-        and (left.millisecond or 0) == (right.millisecond or 0)
-    )
-
-
-def _time_equivalent(left: FHIRTime, right: FHIRTime) -> bool:
-    """Check if two FHIRTime values are equivalent."""
-    return (
-        left.hour == right.hour
-        and (left.minute or 0) == (right.minute or 0)
-        and (left.second or 0) == (right.second or 0)
-        and (left.millisecond or 0) == (right.millisecond or 0)
-    )
-
-
-def _quantity_equivalent(left: Quantity, right: Quantity) -> bool:
-    """Check if two quantities are equivalent using precision-based comparison."""
-    from dhis2w_fhir_engine.evaluation.units import convert_quantity
-
-    # Try to convert right to left's unit
-    converted = convert_quantity(right.value, right.unit, left.unit)
-    if converted is None:
-        # Try the other direction
-        converted_left = convert_quantity(left.value, left.unit, right.unit)
-        if converted_left is None:
+        return left is right
+    if isinstance(left, list) or isinstance(right, list):
+        if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
             return False
-        # Compare in right's unit
-        left_val = Decimal(str(converted_left))
-        right_val = right.value
-    else:
-        # Compare in left's unit
-        left_val = left.value
-        right_val = Decimal(str(converted))
-
-    # Get precision of both values (number of decimal places)
-    left_precision = _get_quantity_precision(left.value)
-    right_precision = _get_quantity_precision(right.value)
-
-    # Use the minimum precision (least precise value determines tolerance)
-    min_precision = min(left_precision, right_precision)
-
-    # Calculate tolerance based on precision
-    # For precision 0 (integer), tolerance is 0.5
-    # For precision 1 (1 decimal), tolerance is 0.05
-    tolerance = Decimal("0.5") * (Decimal(10) ** (-min_precision))
-
-    return abs(left_val - right_val) <= tolerance
+        unmatched = list(right)
+        for item in left:
+            match = next((index for index, other in enumerate(unmatched) if equivalent(item, other)), None)
+            if match is None:
+                return False
+            del unmatched[match]
+        return True
+    first, second = operand_pair(left, right)
+    if is_temporal(first) and is_temporal(second):
+        return _order_of_moments(first, second) == 0
+    if isinstance(first, str) and isinstance(second, str):
+        return _plain_text(first) == _plain_text(second)
+    if is_number(first) and is_number(second):
+        return _equivalent_numbers(Decimal(first), Decimal(second), Decimal(first), Decimal(second))
+    if isinstance(first, Quantity) and isinstance(second, Quantity):
+        return _equivalent_quantities(first, second)
+    if isinstance(first, dict) and isinstance(second, dict):
+        return first.keys() == second.keys() and all(equivalent(child, second[name]) for name, child in first.items())
+    return _same_element(first, second)
 
 
-def _get_quantity_precision(value: Decimal) -> int:
-    """Get the precision (number of decimal places) of a Decimal value."""
+def _plain_text(text: str) -> str:
+    """Return a string as equivalence reads it: without case, and with one kind of whitespace."""
+    return "".join(" " if character.isspace() else character for character in text).lower()
+
+
+def _decimal_places(value: Decimal) -> int:
+    """Return how many decimal places a number is written with."""
     exponent = value.as_tuple().exponent
-    if not isinstance(exponent, int):
-        return 0  # Handle NaN/Infinity
-    if exponent >= 0:
-        return 0
-    return -exponent
+    return max(0, -exponent) if isinstance(exponent, int) else 0
+
+
+def _equivalent_numbers(left: Decimal, right: Decimal, left_written: Decimal, right_written: Decimal) -> bool:
+    """Compare two numbers at the precision of the one written with fewer decimal places."""
+    places = min(_decimal_places(left_written), _decimal_places(right_written))
+    return abs(left - right) <= Decimal("0.5") * Decimal(10) ** -places
+
+
+def _equivalent_quantities(left: Quantity, right: Quantity) -> bool:
+    """Compare two quantities in one unit, where a calendar year is as good as a UCUM one."""
+    first, second = (
+        Quantity(value=quantity.value, unit=_EQUIVALENT_UNITS.get(quantity.unit, quantity.unit))
+        for quantity in (left, right)
+    )
+    magnitudes = first.comparable_with(second)
+    return magnitudes is not None and _equivalent_numbers(*magnitudes, left.value, right.value)
 
 
 def compare(left: Any, right: Any) -> int | None:
-    """Compare two values.
-
-    Returns:
-        -1 if left < right
-        0 if left == right
-        1 if left > right
-        None if not comparable
-    """
+    """Order two items: -1, 0 or 1, and None for a pair neither value decides or no order is defined for."""
+    left, right = _single(left), _single(right)
     if left is None or right is None:
         return None
-
-    # Handle lists (should be singletons)
-    if isinstance(left, list):
-        if not left:
-            return None
-        left = left[0]
-    if isinstance(right, list):
-        if not right:
-            return None
-        right = right[0]
-
-    # Normalize date strings to FHIRDate/FHIRDateTime
-    left = _normalize_for_comparison(left)
-    right = _normalize_for_comparison(right)
-
-    # Handle date/datetime cross-comparison with precision check
-    if isinstance(left, FHIRDate) and isinstance(right, FHIRDateTime):
-        # If datetime has time components AND dates are equal, precision matters
-        if right.hour is not None:
-            # Only return None if date parts are equal (time would determine result)
-            if left.year == right.year and left.month == right.month and left.day == right.day:
-                return None  # Incomparable precision (same date, different time precision)
-            # Otherwise, compare date parts only
-            if left.year < right.year:
-                return -1
-            if left.year > right.year:
-                return 1
-            if left.month is not None and right.month is not None:
-                if left.month < right.month:
-                    return -1
-                if left.month > right.month:
-                    return 1
-            if left.day is not None and right.day is not None:
-                if left.day < right.day:
-                    return -1
-                if left.day > right.day:
-                    return 1
-            return 0
-    elif isinstance(left, FHIRDateTime) and isinstance(right, FHIRDate) and left.hour is not None:
-        # Only return None if date parts are equal
-        if left.year == right.year and left.month == right.month and left.day == right.day:
-            return None  # Incomparable precision
-        # Otherwise, compare date parts only
-        if left.year < right.year:
-            return -1
-        if left.year > right.year:
-            return 1
-        if left.month is not None and right.month is not None:
-            if left.month < right.month:
-                return -1
-            if left.month > right.month:
-                return 1
-        if left.day is not None and right.day is not None:
-            if left.day < right.day:
-                return -1
-            if left.day > right.day:
-                return 1
-        return 0
-
-    # Handle FHIRDateTime precision differences
-    if isinstance(left, FHIRDateTime) and isinstance(right, FHIRDateTime):
-        # Check timezone compatibility first
-        left_has_tz = left.tz_offset is not None
-        right_has_tz = right.tz_offset is not None
-        if left_has_tz != right_has_tz:
-            return None  # Incomparable - mixed timezone awareness
-
-        left_precision = _get_datetime_precision(left)
-        right_precision = _get_datetime_precision(right)
-
-        # If date precision differs (missing month or day), that's incomparable
-        left_date_precision = min(left_precision, 3)  # Cap at day level
-        right_date_precision = min(right_precision, 3)
-        if left_date_precision != right_date_precision:
-            # Different date precision - compare what we can
-            min_precision = min(left_date_precision, right_date_precision)
-            cmp_result = _compare_datetime_to_precision(left, right, min_precision)
-            if cmp_result == 0:
-                return None  # Equal at common date precision = incomparable
-            return cmp_result
-
-        # Check time precision compatibility
-        # second=None vs second=explicit is incomparable (different precision)
-        # But millisecond=None vs millisecond=0 is comparable (same moment)
-        left_has_second = left.second is not None
-        right_has_second = right.second is not None
-        if left_has_second != right_has_second:
-            # Different time precision at second level
-            # Compare up to minute level
-            cmp_result = _compare_datetime_to_precision(left, right, 5)  # minute level
-            if cmp_result == 0:
-                return None  # Equal at minute level = incomparable
-            return cmp_result
-
-        # Same time precision (both have or both lack seconds)
-        # If both have timezones, use FHIRDateTime's built-in comparison which normalizes to UTC
-        if left_has_tz and right_has_tz:
-            if left < right:
-                return -1
-            elif left > right:
-                return 1
-            else:
-                return 0
-
-        # No timezones - compare raw values with millisecond normalization (None == 0)
-        return _compare_datetime_to_precision(left, right, 7)
-
-    # Handle FHIRTime precision differences
-    if isinstance(left, FHIRTime) and isinstance(right, FHIRTime):
-        # Check time precision compatibility
-        # second=None vs second=explicit is incomparable
-        # But millisecond=None vs millisecond=0 is comparable
-        left_has_second = left.second is not None
-        right_has_second = right.second is not None
-        if left_has_second != right_has_second:
-            # Different precision at second level
-            # Compare up to minute level
-            cmp_result = _compare_time_to_precision(left, right, 2)  # minute level
-            if cmp_result == 0:
-                return None  # Equal at minute level = incomparable
-            return cmp_result
-
-        # Same precision - compare with millisecond normalization
-        return _compare_time_to_precision(left, right, 4)
-
-    # Handle FHIRDate precision differences
-    if isinstance(left, FHIRDate) and isinstance(right, FHIRDate):
-        left_has_month = left.month is not None
-        right_has_month = right.month is not None
-        left_has_day = left.day is not None
-        right_has_day = right.day is not None
-
-        # Different precision levels - compare at common precision
-        if left_has_month != right_has_month or left_has_day != right_has_day:
-            # Compare year first
-            if left.year != right.year:
-                return -1 if left.year < right.year else 1
-            # Compare month if both have it
-            if left_has_month and right_has_month:
-                left_month = left.month
-                right_month = right.month
-                if left_month is not None and right_month is not None and left_month != right_month:
-                    return -1 if left_month < right_month else 1
-            # Equal at common precision = incomparable
-            return None
-
-    # After handling cross-type comparisons, remaining comparisons should be same-type
-    try:
-        if left < right:
-            return -1
-        elif left > right:
-            return 1
-        else:
-            return 0
-    except TypeError:
-        return None
-
-
-def _get_datetime_precision(dt: FHIRDateTime) -> int:
-    """Get the precision level of a FHIRDateTime.
-
-    Returns:
-        1: year only
-        2: year-month
-        3: year-month-day
-        4: year-month-day hour
-        5: year-month-day hour:minute
-        6: year-month-day hour:minute:second
-        7: year-month-day hour:minute:second.millisecond
-    """
-    if dt.millisecond is not None:
-        return 7
-    if dt.second is not None:
-        return 6
-    if dt.minute is not None:
-        return 5
-    if dt.hour is not None:
-        return 4
-    if dt.day is not None:
-        return 3
-    if dt.month is not None:
-        return 2
-    return 1
-
-
-def _compare_datetime_to_precision(left: FHIRDateTime, right: FHIRDateTime, precision: int) -> int:
-    """Compare two FHIRDateTimes up to the specified precision level."""
-    # Year
-    if left.year < right.year:
-        return -1
-    if left.year > right.year:
-        return 1
-    if precision == 1:
-        return 0
-
-    # Month
-    l_month = left.month or 1
-    r_month = right.month or 1
-    if l_month < r_month:
-        return -1
-    if l_month > r_month:
-        return 1
-    if precision == 2:
-        return 0
-
-    # Day
-    l_day = left.day or 1
-    r_day = right.day or 1
-    if l_day < r_day:
-        return -1
-    if l_day > r_day:
-        return 1
-    if precision == 3:
-        return 0
-
-    # Hour
-    l_hour = left.hour or 0
-    r_hour = right.hour or 0
-    if l_hour < r_hour:
-        return -1
-    if l_hour > r_hour:
-        return 1
-    if precision == 4:
-        return 0
-
-    # Minute
-    l_min = left.minute or 0
-    r_min = right.minute or 0
-    if l_min < r_min:
-        return -1
-    if l_min > r_min:
-        return 1
-    if precision == 5:
-        return 0
-
-    # Second
-    l_sec = left.second or 0
-    r_sec = right.second or 0
-    if l_sec < r_sec:
-        return -1
-    if l_sec > r_sec:
-        return 1
-    if precision == 6:
-        return 0
-
-    # Millisecond
-    l_ms = left.millisecond or 0
-    r_ms = right.millisecond or 0
-    if l_ms < r_ms:
-        return -1
-    if l_ms > r_ms:
-        return 1
-    return 0
-
-
-def _get_time_precision(t: FHIRTime) -> int:
-    """Get the precision level of a FHIRTime.
-
-    Returns:
-        1: hour only
-        2: hour:minute
-        3: hour:minute:second
-        4: hour:minute:second.millisecond
-    """
-    if t.millisecond is not None:
-        return 4
-    if t.second is not None:
-        return 3
-    if t.minute is not None:
-        return 2
-    return 1
-
-
-def _compare_time_to_precision(left: FHIRTime, right: FHIRTime, precision: int) -> int:
-    """Compare two FHIRTimes up to the specified precision level."""
-    # Hour
-    if left.hour < right.hour:
-        return -1
-    if left.hour > right.hour:
-        return 1
-    if precision == 1:
-        return 0
-
-    # Minute
-    l_min = left.minute or 0
-    r_min = right.minute or 0
-    if l_min < r_min:
-        return -1
-    if l_min > r_min:
-        return 1
-    if precision == 2:
-        return 0
-
-    # Second
-    l_sec = left.second or 0
-    r_sec = right.second or 0
-    if l_sec < r_sec:
-        return -1
-    if l_sec > r_sec:
-        return 1
-    if precision == 3:
-        return 0
-
-    # Millisecond
-    l_ms = left.millisecond or 0
-    r_ms = right.millisecond or 0
-    if l_ms < r_ms:
-        return -1
-    if l_ms > r_ms:
-        return 1
-    return 0
+    first, second = operand_pair(left, right)
+    if is_temporal(first) and is_temporal(second):
+        return _order_of_moments(first, second)
+    alike = any(
+        both(first) and both(second)
+        for both in (is_number, lambda value: isinstance(value, str), lambda value: isinstance(value, Quantity))
+    )
+    return compare_points(first, second) if alike else None
 
 
 @FunctionRegistry.register("=")
@@ -759,27 +245,8 @@ def fn_greater_or_equal(ctx: EvaluationContext, left: list[Any], right: list[Any
 
 @FunctionRegistry.register("comparable")
 def fn_comparable(ctx: EvaluationContext, collection: list[Any], other: Any) -> list[bool]:
-    """Returns true if the quantities are comparable (have compatible units).
-
-    This function checks if two Quantity values can be compared by determining
-    if their units can be converted to a common unit.
-    """
-    if not collection:
+    """Returns whether two quantities measure the same thing, so that one can be converted to the other."""
+    left, right = system_value(_single(collection)), system_value(_single(other))
+    if not isinstance(left, Quantity) or not isinstance(right, Quantity):
         return []
-
-    left = collection[0]
-    if not isinstance(left, Quantity):
-        return []
-
-    # Handle list argument
-    if isinstance(other, list):
-        if not other:
-            return []
-        other = other[0]
-
-    if not isinstance(other, Quantity):
-        return []
-
-    # Check if the quantities can be converted for comparison
-    result = left.comparable_with(other)
-    return [result is not None]
+    return [left.comparable_with(right) is not None]

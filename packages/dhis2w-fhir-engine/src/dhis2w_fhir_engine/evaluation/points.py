@@ -14,7 +14,7 @@ from typing import Any
 
 from dhis2w_fhir_engine.evaluation.exceptions import CQLError
 
-from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
+from .types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
 #: The precisions a temporal point is stated to, coarsest first.
 PRECISIONS: tuple[str, ...] = ("year", "month", "day", "hour", "minute", "second", "millisecond")

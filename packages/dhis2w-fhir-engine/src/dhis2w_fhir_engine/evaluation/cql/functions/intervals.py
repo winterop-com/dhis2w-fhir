@@ -6,8 +6,7 @@ from typing import Any
 
 from dhis2w_fhir_engine.evaluation.exceptions import CQLError
 
-from ...types import Quantity
-from ..points import (
+from ...points import (
     PRECISIONS,
     add_duration,
     compare_points,
@@ -17,6 +16,7 @@ from ..points import (
     predecessor,
     truncated_to,
 )
+from ...types import Quantity
 from ..types import CQLInterval
 
 

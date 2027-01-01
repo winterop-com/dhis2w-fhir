@@ -1,6 +1,7 @@
 """Type system shared between FHIRPath and CQL."""
 
 import re
+from calendar import monthrange
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
@@ -68,7 +69,7 @@ class Quantity(BaseModel):
         if unit == other_unit:
             return (self.value, other.value)
         if (unit, other_unit) == ("year", "month"):
-            return (self.value * 12, other.value)
+            return (self.value, other.value / 12)
         if (unit, other_unit) == ("month", "year"):
             return (self.value, other.value * 12)
         if "month" in (unit, other_unit) or "year" in (unit, other_unit):
@@ -235,6 +236,18 @@ class Quantity(BaseModel):
         return f"{self.value} '{self.unit}'"
 
 
+def _on_the_calendar(year: int, month: int | None, day: int | None) -> bool:
+    """Whether a year, a month and a day, as far as they are stated, name a date there is."""
+    if year < 1 or not 1 <= (1 if month is None else month) <= 12:
+        return False
+    return day is None or 1 <= day <= monthrange(year, month or 1)[1]
+
+
+def _on_the_clock(hour: int | None, minute: int | None, second: int | None) -> bool:
+    """Whether an hour, a minute and a second, as far as they are stated, name a time of day."""
+    return (hour or 0) < 24 and (minute or 0) < 60 and (second or 0) < 60
+
+
 class FHIRDate(BaseModel):
     """FHIRPath Date type with partial precision support."""
 
@@ -252,7 +265,7 @@ class FHIRDate(BaseModel):
             year = int(match.group(1))
             month = int(match.group(2)) if match.group(2) else None
             day = int(match.group(3)) if match.group(3) else None
-            return cls(year=year, month=month, day=day)
+            return cls(year=year, month=month, day=day) if _on_the_calendar(year, month, day) else None
         return None
 
     def to_date(self) -> date | None:
@@ -338,12 +351,10 @@ class FHIRDateTime(BaseModel):
         # This indicates DateTime type (vs Date) even without time components
         partial_match = re.match(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?T$", value)
         if partial_match:
-            groups = partial_match.groups()
-            return cls(
-                year=int(groups[0]),
-                month=int(groups[1]) if groups[1] else None,
-                day=int(groups[2]) if groups[2] else None,
-            )
+            year, month, day = (int(group) if group else None for group in partial_match.groups())
+            if year is None or not _on_the_calendar(year, month, day):
+                return None
+            return cls(year=year, month=month, day=day)
 
         # Pattern: YYYY[-MM[-DD[Thh[:mm[:ss[.fff]]][tz]]]]
         pattern = (
@@ -358,13 +369,16 @@ class FHIRDateTime(BaseModel):
                 # Convert fractional seconds to milliseconds
                 frac = groups[6][:3].ljust(3, "0")
                 ms = int(frac)
+            year, month, day, hour, minute, second = (int(group) if group else None for group in groups[:6])
+            if year is None or not _on_the_calendar(year, month, day) or not _on_the_clock(hour, minute, second):
+                return None
             return cls(
-                year=int(groups[0]),
-                month=int(groups[1]) if groups[1] else None,
-                day=int(groups[2]) if groups[2] else None,
-                hour=int(groups[3]) if groups[3] else None,
-                minute=int(groups[4]) if groups[4] else None,
-                second=int(groups[5]) if groups[5] else None,
+                year=year,
+                month=month,
+                day=day,
+                hour=hour,
+                minute=minute,
+                second=second,
                 millisecond=ms,
                 tz_offset=groups[7],
             )

@@ -58,7 +58,7 @@ from dhis2w_fhir_engine.evaluation.fhirpath.functions.strings import (
     fn_trim,
     fn_upper,
 )
-from dhis2w_fhir_engine.evaluation.types import Quantity
+from dhis2w_fhir_engine.evaluation.types import FHIRDate, FHIRTime, Quantity
 
 
 class TestStringFunctionsEdgeCases:
@@ -311,7 +311,7 @@ class TestBooleanFunctionsEdgeCases:
         """Test toDate extracts date from datetime."""
         ctx = EvaluationContext()
         result = fn_to_date(ctx, ["2024-03-15T10:30:00Z"])
-        assert result == ["2024-03-15"]
+        assert result == [FHIRDate(year=2024, month=3, day=15)]
 
     def test_to_date_invalid(self) -> None:
         """Test toDate with invalid input."""
@@ -329,7 +329,7 @@ class TestBooleanFunctionsEdgeCases:
         """Test toTime with T prefix."""
         ctx = EvaluationContext()
         result = fn_to_time(ctx, ["T10:30:45"])
-        assert result == ["10:30:45"]
+        assert result == [FHIRTime(hour=10, minute=30, second=45)]
 
     def test_to_time_invalid(self) -> None:
         """Test toTime with invalid input."""

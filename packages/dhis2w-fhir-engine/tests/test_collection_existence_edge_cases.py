@@ -2,7 +2,6 @@
 
 from dhis2w_fhir_engine.evaluation.context import EvaluationContext
 from dhis2w_fhir_engine.evaluation.fhirpath.functions.collections import (
-    _deep_equals,
     _ensure_list,
     fn_combine,
     fn_distinct,
@@ -14,6 +13,7 @@ from dhis2w_fhir_engine.evaluation.fhirpath.functions.collections import (
     fn_superset_of,
     fn_union,
 )
+from dhis2w_fhir_engine.evaluation.fhirpath.functions.comparison import same_item
 from dhis2w_fhir_engine.evaluation.fhirpath.functions.existence import (
     fn_all,
     fn_all_false,
@@ -44,37 +44,37 @@ class TestEnsureList:
 
 
 class TestDeepEquals:
-    """Tests for _deep_equals helper."""
+    """Tests for same_item helper."""
 
     def test_int_float_comparison(self) -> None:
         """Test int and float comparison."""
-        assert _deep_equals(5, 5.0) is True
-        assert _deep_equals(5, 6.0) is False
+        assert same_item(5, 5.0) is True
+        assert same_item(5, 6.0) is False
 
     def test_different_types(self) -> None:
         """Test different non-numeric types."""
-        assert _deep_equals(5, "5") is False
-        assert _deep_equals([1], {"a": 1}) is False
+        assert same_item(5, "5") is False
+        assert same_item([1], {"a": 1}) is False
 
     def test_dict_comparison(self) -> None:
         """Test dict comparison."""
-        assert _deep_equals({"a": 1, "b": 2}, {"a": 1, "b": 2}) is True
-        assert _deep_equals({"a": 1}, {"a": 1, "b": 2}) is False
-        assert _deep_equals({"a": 1}, {"a": 2}) is False
+        assert same_item({"a": 1, "b": 2}, {"a": 1, "b": 2}) is True
+        assert same_item({"a": 1}, {"a": 1, "b": 2}) is False
+        assert same_item({"a": 1}, {"a": 2}) is False
 
     def test_nested_dict(self) -> None:
         """Test nested dict comparison."""
         d1 = {"a": {"b": 1}}
         d2 = {"a": {"b": 1}}
         d3 = {"a": {"b": 2}}
-        assert _deep_equals(d1, d2) is True
-        assert _deep_equals(d1, d3) is False
+        assert same_item(d1, d2) is True
+        assert same_item(d1, d3) is False
 
     def test_list_comparison(self) -> None:
         """Test list comparison."""
-        assert _deep_equals([1, 2, 3], [1, 2, 3]) is True
-        assert _deep_equals([1, 2], [1, 2, 3]) is False
-        assert _deep_equals([1, 2, 3], [1, 2, 4]) is False
+        assert same_item([1, 2, 3], [1, 2, 3]) is True
+        assert same_item([1, 2], [1, 2, 3]) is False
+        assert same_item([1, 2, 3], [1, 2, 4]) is False
 
 
 class TestCollectionFunctions:

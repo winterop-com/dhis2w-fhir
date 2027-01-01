@@ -235,11 +235,11 @@ A number beside a string, a boolean, or a quantity does not: the expression is
 refused with a message naming both kinds, rather than answering something
 arbitrary.
 
-**Quantities keep their unit.** `sum()` and `avg()` add, and adding needs one
-unit - `(1 'mg' | 2 'mg').sum()` answers `3 'mg'`, and a collection carrying both
-milligrams and centimetres is refused. `min()` and `max()` compare rather than
-add, and comparison converts between compatible units, so
-`(1 'g' | 1 'mg').min()` answers `1 'mg'`.
+**Quantities are converted, never relabelled.** `(1 'mg' | 2 'mg').sum()` answers
+`3 'mg'`, and `(1 'kg' | 500 'g').sum()` answers `1500 'g'`, in the finer of the two
+units. `min()` and `max()` compare the amounts, so `(1 'g' | 1 'mg').min()` answers
+`1 'mg'`. Milligrams and centimetres measure different things, and a collection
+carrying both is refused.
 
 `aggregate()` sits under the same heading of the specification and does the
 general case - it folds a collection with an expression of your own, reading
@@ -251,7 +251,29 @@ write, spelled out.
 `+`, `-`, `*` and `mod` over two whole numbers answer a whole number, so
 `(1 + 1) is Integer` is `true`. A decimal on either side makes the answer a decimal.
 Two operators name their own result: `/` always answers a decimal, `4 / 2` included,
-and `div` always answers a whole number.
+and `div` always answers a whole number. Decimals are exact to eight places, and
+`round()` rounds a half away from zero: `2.5.round()` is `3`.
+
+A Boolean is no number. `1 = true` is `false`, and `(1 | true)` holds two items.
+
+### Dates, and moving them
+
+An element that holds a date works as one. `Patient.birthDate + 1 month` is a date, and
+so is `'2024-03-15'.toDate()`. Text that names no date there is - `'2024-02-30'` -
+converts to nothing, and a literal such as `@2024-02-30` is an error.
+
+| Expression | Answers | Why |
+| --- | --- | --- |
+| `@2024-01-31 + 1 month` | `@2024-02-29` | a month lands on the last day there is |
+| `@2014 + 23 months` | `@2015` | a year moves by whole years |
+| `@2024-04-15 + 23 hours` | `@2024-04-15` | a day moves by whole days |
+| `@T23:00 + 2 hours` | `@T01:00` | a time of day wraps around |
+| `@2024-04-15T10:00 = @2024-04-15` | empty | the second does not say what time it is |
+
+### Membership
+
+`in` and `contains` look for one item. Looking for nothing answers nothing, looking in
+an empty collection answers `false`, and looking for several items at once is an error.
 
 ### Names from outside the expression
 

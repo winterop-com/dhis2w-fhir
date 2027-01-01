@@ -24,12 +24,22 @@ def equality_bucket(value: Any) -> Hashable:
     return type(value).__name__
 
 
-def distinct_values(values: list[Any], same: Callable[[Any, Any], bool]) -> list[Any]:
-    """Return the values in order, each one only the first time it is met."""
+def distinct_values(
+    values: list[Any],
+    same: Callable[[Any, Any], bool],
+    key: Callable[[Any], Hashable] = equality_bucket,
+) -> list[Any]:
+    """Return the values in order, each one only the first time it is met.
+
+    Args:
+        values: The values to go through.
+        same: Whether two of them are one.
+        key: What two values that are one share, so that only those with one key are compared.
+    """
     kept: list[Any] = []
     buckets: dict[Hashable, list[Any]] = {}
     for value in values:
-        bucket = buckets.setdefault(equality_bucket(value), [])
+        bucket = buckets.setdefault(key(value), [])
         if not any(same(value, seen) for seen in bucket):
             bucket.append(value)
             kept.append(value)

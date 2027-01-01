@@ -10,6 +10,7 @@ from ...ingest import ResourceInput, as_evaluation_input
 from ..context import EvaluationContext
 from ..exceptions import FHIRPathError
 from ..parsing import ThrowingErrorListener, require_end_of_input
+from .values import underlying_value
 from .visitor import FHIRPathEvaluatorVisitor
 
 
@@ -77,6 +78,12 @@ class FHIRPathEvaluator:
         visitor = FHIRPathEvaluatorVisitor(ctx, input_collection)
         try:
             return visitor.evaluate(tree)
+        except FHIRPathError:
+            raise
+        except RecursionError as error:
+            raise FHIRPathError("The expression is nested too deeply to evaluate") from error
+        except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError) as error:
+            raise FHIRPathError(f"The expression cannot be evaluated: {error}") from error
         finally:
             # A context outlives one evaluation, and the $this bound for this one must not
             if input_collection:
@@ -104,11 +111,7 @@ class FHIRPathEvaluator:
             return None
         if len(result) == 1:
             val = result[0]
-            # Unwrap _PrimitiveWithExtension if present
-            from .visitor import _PrimitiveWithExtension
-
-            if isinstance(val, _PrimitiveWithExtension):
-                val = val.value
+            val = underlying_value(val)
             if isinstance(val, bool):
                 return val
             return True  # Non-empty, non-boolean is truthy

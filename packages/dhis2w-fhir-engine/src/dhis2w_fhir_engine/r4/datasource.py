@@ -239,10 +239,8 @@ class FHIRDataSource:
             if end:
                 end = FHIRDateTime.parse(end) if "T" in end else FHIRDate.parse(end)
 
-            # Check if period overlaps with date_range
-            if start and date_range.high and start > date_range.high:
-                return False
-            return not (end and date_range.low and end < date_range.low)
+            period: CQLInterval[Any] = CQLInterval(low=start or None, high=end or None)
+            return period.overlaps(date_range) is True
 
         # Check if date is in range
         return date_value in date_range

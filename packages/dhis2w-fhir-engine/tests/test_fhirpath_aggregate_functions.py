@@ -14,7 +14,7 @@ from dhis2w_fhir_engine.evaluation.context import EvaluationContext
 from dhis2w_fhir_engine.evaluation.exceptions import FHIRPathError
 from dhis2w_fhir_engine.evaluation.fhirpath.evaluator import FHIRPathEvaluator
 from dhis2w_fhir_engine.evaluation.fhirpath.functions.aggregates import fn_avg, fn_max, fn_min, fn_sum
-from dhis2w_fhir_engine.evaluation.fhirpath.visitor import _PrimitiveWithExtension
+from dhis2w_fhir_engine.evaluation.fhirpath.values import FhirPrimitive
 from dhis2w_fhir_engine.evaluation.types import FHIRDate, Quantity
 
 
@@ -120,7 +120,7 @@ class TestOverADocument:
 
     def test_primitive_extension_wrapper_is_unwrapped(self, context: EvaluationContext) -> None:
         """A FHIR primitive carrying its own extensions aggregates as the number it wraps."""
-        collection = [_PrimitiveWithExtension(3, {}), _PrimitiveWithExtension(4, {})]
+        collection = [FhirPrimitive(3, {}), FhirPrimitive(4, {})]
         assert fn_sum(context, collection) == [7]
 
 
@@ -172,16 +172,16 @@ class TestTypeRules:
 class TestQuantities:
     """Quantity is one of the types section 7 accepts, on the engine's own unit rules."""
 
-    def test_sum_refuses_two_units(self, context: EvaluationContext) -> None:
-        """Adding quantities is the `+` operator's rule - one unit - applied down a collection."""
+    def test_sum_refuses_two_kinds(self, context: EvaluationContext) -> None:
+        """Adding quantities is the `+` operator's rule - one kind of amount - applied down a collection."""
         collection = [Quantity(value=Decimal(1), unit="mg"), Quantity(value=Decimal(1), unit="cm")]
-        with pytest.raises(FHIRPathError, match="adds quantities in one unit"):
+        with pytest.raises(FHIRPathError, match="cannot add 'cm' to 'mg'"):
             fn_sum(context, collection)
 
-    def test_avg_refuses_two_units(self, context: EvaluationContext) -> None:
+    def test_avg_refuses_two_kinds(self, context: EvaluationContext) -> None:
         """avg divides a sum, so it refuses exactly what sum refuses."""
         collection = [Quantity(value=Decimal(1), unit="mg"), Quantity(value=Decimal(1), unit="cm")]
-        with pytest.raises(FHIRPathError, match="adds quantities in one unit"):
+        with pytest.raises(FHIRPathError, match="cannot add 'cm' to 'mg'"):
             fn_avg(context, collection)
 
     def test_min_converts_comparable_units(self, context: EvaluationContext) -> None:

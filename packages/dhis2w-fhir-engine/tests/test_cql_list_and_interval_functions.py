@@ -364,11 +364,12 @@ class TestCollapseIntervals:
         assert collapse_intervals([None]) is None
 
     def test_an_interval_with_an_unknown_bound_is_returned_as_it_is(self) -> None:
-        unknown = CQLInterval(low=4, high=None, high_closed=False)
+        unknown: CQLInterval[int] = CQLInterval(low=4, high=None, high_closed=False)
         assert collapse_intervals([unknown, make_interval(1, 5)]) == [make_interval(1, 5), unknown]
 
     def test_open_bounds_at_one_point_do_not_meet(self) -> None:
-        before, after = CQLInterval(low=1, high=5, high_closed=False), CQLInterval(low=5, high=8, low_closed=False)
+        before: CQLInterval[int] = CQLInterval(low=1, high=5, high_closed=False)
+        after: CQLInterval[int] = CQLInterval(low=5, high=8, low_closed=False)
         assert collapse_intervals([before, after]) == [before, after]
 
     def test_overlapping_intervals_merge(self) -> None:

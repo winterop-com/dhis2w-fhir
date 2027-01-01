@@ -1,29 +1,25 @@
 """Boolean and logic functions."""
 
+import re
 from decimal import Decimal
 from typing import Any
 
 from ...context import EvaluationContext
 from ...functions import FunctionRegistry
-
-
-def _unwrap_value(value: Any) -> Any:
-    """Unwrap a FHIR primitive carrying extensions so a conversion reads the value, not the wrapper.
-
-    Navigation hands `Patient.active` on as a primitive paired with its `_active` extensions, so every
-    conversion in this module takes its single input through here before the FHIRPath conversion table
-    (FHIRPath 2.0.0 section 5.6) decides what the value converts to.
-    """
-    from ..visitor import _underlying_value
-
-    return _underlying_value(value)
+from ...types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
+from ..values import (
+    CALENDAR_WORDS,
+    calendar_quantity,
+    singleton_boolean,
+    system_value,
+    temporal_value,
+    underlying_value,
+)
 
 
 @FunctionRegistry.register("not")
 def fn_not(ctx: EvaluationContext, collection: list[Any]) -> list[bool]:
     """Returns the boolean negation of the input, reading the input under the singleton evaluation rule."""
-    from ..visitor import singleton_boolean
-
     condition = singleton_boolean(collection)
     if condition is None:
         return []
@@ -72,12 +68,10 @@ def fn_trace(ctx: EvaluationContext, collection: list[Any], name: str = "", *arg
 @FunctionRegistry.register("toBoolean")
 def fn_to_boolean(ctx: EvaluationContext, collection: list[Any]) -> list[bool]:
     """Converts the input to a boolean."""
-    from decimal import Decimal
-
     if not collection:
         return []
 
-    value = _unwrap_value(collection[0])
+    value = system_value(collection[0])
 
     if isinstance(value, bool):
         return [value]
@@ -117,12 +111,10 @@ def fn_converts_to_boolean(ctx: EvaluationContext, collection: list[Any]) -> lis
 @FunctionRegistry.register("toInteger")
 def fn_to_integer(ctx: EvaluationContext, collection: list[Any]) -> list[int]:
     """Converts the input to an integer."""
-    from decimal import Decimal
-
     if not collection:
         return []
 
-    value = _unwrap_value(collection[0])
+    value = system_value(collection[0])
 
     if isinstance(value, bool):
         return [1 if value else 0]
@@ -143,14 +135,7 @@ def fn_to_integer(ctx: EvaluationContext, collection: list[Any]) -> list[int]:
         return []
 
     if isinstance(value, str):
-        try:
-            # String must NOT contain a decimal point to convert to integer
-            # Even '1.0' does not convert to integer per FHIRPath spec
-            if "." in value:
-                return []
-            return [int(value)]
-        except ValueError:
-            return []
+        return [int(value)] if re.fullmatch(r"[+-]?[0-9]+", value) else []
 
     return []
 
@@ -171,7 +156,7 @@ def fn_to_decimal(ctx: EvaluationContext, collection: list[Any]) -> list[Decimal
     if not collection:
         return []
 
-    value = _unwrap_value(collection[0])
+    value = system_value(collection[0])
 
     if isinstance(value, bool):
         return [Decimal(1 if value else 0)]
@@ -188,10 +173,7 @@ def fn_to_decimal(ctx: EvaluationContext, collection: list[Any]) -> list[Decimal
         return [Decimal(str(value))]
 
     if isinstance(value, str):
-        try:
-            return [Decimal(value)]
-        except (ValueError, ArithmeticError):
-            return []
+        return [Decimal(value)] if re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value) else []
 
     return []
 
@@ -206,14 +188,10 @@ def fn_converts_to_decimal(ctx: EvaluationContext, collection: list[Any]) -> lis
 @FunctionRegistry.register("toString")
 def fn_to_string(ctx: EvaluationContext, collection: list[Any]) -> list[str]:
     """Converts the input to a string."""
-    from decimal import Decimal as PyDecimal
-
-    from ...types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
-
     if not collection:
         return []
 
-    value = _unwrap_value(collection[0])
+    value = system_value(collection[0])
 
     if isinstance(value, bool):
         return ["true" if value else "false"]
@@ -221,7 +199,7 @@ def fn_to_string(ctx: EvaluationContext, collection: list[Any]) -> list[str]:
     if isinstance(value, int):
         return [str(value)]
 
-    if isinstance(value, (float, PyDecimal)):
+    if isinstance(value, (float, Decimal)):
         # Format decimal: FHIRPath requires preserving trailing zeros
         return [str(value)]
 
@@ -259,25 +237,12 @@ def fn_converts_to_string(ctx: EvaluationContext, collection: list[Any]) -> list
 
 
 @FunctionRegistry.register("toDate")
-def fn_to_date(ctx: EvaluationContext, collection: list[Any]) -> list[str]:
-    """Converts the input to a date."""
-    if not collection:
-        return []
-
-    value = _unwrap_value(collection[0])
-
-    if isinstance(value, str):
-        # Basic date validation - YYYY-MM-DD format
-        import re
-
-        if re.match(r"^\d{4}(-\d{2}(-\d{2})?)?$", value):
-            return [value]
-        # Handle datetime by extracting date part
-        if "T" in value:
-            date_part = value.split("T")[0]
-            if re.match(r"^\d{4}(-\d{2}(-\d{2})?)?$", date_part):
-                return [date_part]
-    return []
+def fn_to_date(ctx: EvaluationContext, collection: list[Any]) -> list[FHIRDate]:
+    """Converts the input to a Date, which of a DateTime is the day it is written with."""
+    value = temporal_value(collection[0]) if collection else None
+    if isinstance(value, FHIRDateTime):
+        return [FHIRDate(year=value.year, month=value.month, day=value.day)]
+    return [value] if isinstance(value, FHIRDate) else []
 
 
 @FunctionRegistry.register("convertsToDate")
@@ -288,21 +253,12 @@ def fn_converts_to_date(ctx: EvaluationContext, collection: list[Any]) -> list[b
 
 
 @FunctionRegistry.register("toDateTime")
-def fn_to_datetime(ctx: EvaluationContext, collection: list[Any]) -> list[str]:
-    """Converts the input to a datetime."""
-    if not collection:
-        return []
-
-    value = _unwrap_value(collection[0])
-
-    if isinstance(value, str):
-        import re
-
-        # Full datetime or date-only (which implicitly becomes datetime)
-        # Timezone can be Z, or +/-HH:MM
-        if re.match(r"^\d{4}(-\d{2}(-\d{2}(T\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?(Z|[+-]\d{2}:\d{2})?)?)?)?$", value):
-            return [value]
-    return []
+def fn_to_datetime(ctx: EvaluationContext, collection: list[Any]) -> list[FHIRDateTime]:
+    """Converts the input to a DateTime, which of a Date states no time."""
+    value = temporal_value(collection[0]) if collection else None
+    if isinstance(value, FHIRDate):
+        return [FHIRDateTime(year=value.year, month=value.month, day=value.day)]
+    return [value] if isinstance(value, FHIRDateTime) else []
 
 
 @FunctionRegistry.register("convertsToDateTime")
@@ -313,23 +269,15 @@ def fn_converts_to_datetime(ctx: EvaluationContext, collection: list[Any]) -> li
 
 
 @FunctionRegistry.register("toTime")
-def fn_to_time(ctx: EvaluationContext, collection: list[Any]) -> list[str]:
-    """Converts the input to a time."""
+def fn_to_time(ctx: EvaluationContext, collection: list[Any]) -> list[FHIRTime]:
+    """Converts the input to a Time, which a string may write with a leading T."""
     if not collection:
         return []
-
-    value = _unwrap_value(collection[0])
-
-    if isinstance(value, str):
-        import re
-
-        # Time format HH:MM:SS.fff
-        if re.match(r"^\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?$", value):
-            return [value]
-        # Handle T prefix
-        if value.startswith("T") and re.match(r"^T\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?$", value):
-            return [value[1:]]
-    return []
+    item = underlying_value(collection[0])
+    value = temporal_value(item.removeprefix("T") if isinstance(item, str) else item)
+    if value is None and isinstance(item, str) and re.fullmatch("T?[0-9]{2}", item):
+        value = temporal_value(FHIRTime(hour=int(item[-2:]))) if int(item[-2:]) < 24 else None
+    return [value] if isinstance(value, FHIRTime) else []
 
 
 @FunctionRegistry.register("convertsToTime")
@@ -342,14 +290,10 @@ def fn_converts_to_time(ctx: EvaluationContext, collection: list[Any]) -> list[b
 @FunctionRegistry.register("toQuantity")
 def fn_to_quantity(ctx: EvaluationContext, collection: list[Any], unit: str | None = None) -> list[Any]:
     """Converts the input to a quantity."""
-    from decimal import Decimal
-
-    from ...types import Quantity
-
     if not collection:
         return []
 
-    value = _unwrap_value(collection[0])
+    value = system_value(collection[0])
 
     if isinstance(value, Quantity):
         return [value]
@@ -362,57 +306,13 @@ def fn_to_quantity(ctx: EvaluationContext, collection: list[Any], unit: str | No
         return [Quantity(value=Decimal(str(value)), unit=unit or "1")]
 
     if isinstance(value, str):
-        import re
-
-        # Parse "number unit" format
-        # Number must be: integer OR decimal with digits after the point
-        match = re.match(r"^([+-]?\d+(?:\.\d+)?)\s*(.*)$", value.strip())
-        if match:
-            num_str, unit_str = match.groups()
-            unit_str = unit_str.strip()
-
-            # Valid units are:
-            # - Calendar duration keywords (year, month, week, day, hour, minute, second, millisecond and plurals)
-            # - UCUM units in single quotes (e.g., 'kg', 'wk')
-            # - Empty (defaults to '1')
-            # Calendar units map to UCUM equivalents
-            calendar_to_ucum = {
-                "year": "a",
-                "years": "a",
-                "month": "mo",
-                "months": "mo",
-                "week": "wk",
-                "weeks": "wk",
-                "day": "d",
-                "days": "d",
-                "hour": "h",
-                "hours": "h",
-                "minute": "min",
-                "minutes": "min",
-                "second": "s",
-                "seconds": "s",
-                "millisecond": "ms",
-                "milliseconds": "ms",
-            }
-            is_valid_unit = (
-                not unit_str  # Empty is OK
-                or unit_str in calendar_to_ucum  # Calendar duration
-                or (unit_str.startswith("'") and unit_str.endswith("'"))  # UCUM in quotes
-            )
-
-            if not is_valid_unit:
-                return []
-
-            # Convert calendar units to UCUM, or remove quotes from UCUM units
-            if unit_str in calendar_to_ucum:
-                unit_str = calendar_to_ucum[unit_str]
-            elif unit_str.startswith("'") and unit_str.endswith("'"):
-                unit_str = unit_str[1:-1]
-
-            try:
-                return [Quantity(value=Decimal(num_str), unit=unit_str or unit or "1")]
-            except (ValueError, ArithmeticError):
-                pass
+        match = re.fullmatch(r"([+-]?[0-9]+(?:\.[0-9]+)?)\s*(?:'([^']+)'|([a-z]+))?", value.strip())
+        if match is None:
+            return []
+        number, code, calendar_word = match.groups()
+        if calendar_word is not None:
+            return [] if calendar_word not in CALENDAR_WORDS else [calendar_quantity(Decimal(number), calendar_word)]
+        return [Quantity(value=Decimal(number), unit=code or unit or "1")]
     return []
 
 

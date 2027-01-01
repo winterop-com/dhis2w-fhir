@@ -16,10 +16,10 @@ from dhis2w_fhir_engine.evaluation.cql.fhir_values import member_of
 from dhis2w_fhir_engine.evaluation.cql.functions import get_registry
 from dhis2w_fhir_engine.evaluation.cql.functions.datetime_funcs import iso_offset
 from dhis2w_fhir_engine.evaluation.cql.operators import CQLOperators, ordered_by
-from dhis2w_fhir_engine.evaluation.cql.points import predecessor, successor
 from dhis2w_fhir_engine.evaluation.cql.timing import TimingPhrase, TimingRelation
 from dhis2w_fhir_engine.evaluation.cql.types import CQLCode, CQLConcept, CQLInterval, CQLRatio, CQLTuple
 from dhis2w_fhir_engine.evaluation.elm.exceptions import ELMExecutionError, ELMReferenceError
+from dhis2w_fhir_engine.evaluation.points import predecessor, successor
 from dhis2w_fhir_engine.evaluation.types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
 if TYPE_CHECKING:

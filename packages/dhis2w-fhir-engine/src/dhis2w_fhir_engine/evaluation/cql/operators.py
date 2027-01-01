@@ -13,11 +13,7 @@ from typing import Any
 
 from ..distinct import distinct_values
 from ..exceptions import CQLError
-from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
-from .fhir_values import point_value, system_value, temporal_from_text
-from .functions import get_registry
-from .functions.intervals import collapse_intervals, expand_interval
-from .points import (
+from ..points import (
     add_duration,
     as_fhir_temporal,
     boundaries_crossed,
@@ -28,6 +24,10 @@ from .points import (
     truncated_quotient,
     units_between,
 )
+from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
+from .fhir_values import point_value, system_value, temporal_from_text
+from .functions import get_registry
+from .functions.intervals import collapse_intervals, expand_interval
 from .timing import TimingPhrase, TimingRelation, evaluate_timing
 from .types import CQLCode, CQLConcept, CQLInterval, CQLRatio, all_of, any_of
 

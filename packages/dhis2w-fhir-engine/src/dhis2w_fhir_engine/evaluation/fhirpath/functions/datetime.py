@@ -6,6 +6,7 @@ from typing import Any
 from ...context import EvaluationContext
 from ...functions import FunctionRegistry
 from ...types import FHIRDate, FHIRDateTime, FHIRTime
+from ..values import temporal_value
 
 
 @FunctionRegistry.register("today")
@@ -64,49 +65,15 @@ def fn_time_of_day(ctx: EvaluationContext, collection: list[Any]) -> list[FHIRTi
 
 
 def _extract_date_value(collection: list[Any]) -> FHIRDate | FHIRDateTime | None:
-    """Extract a date or datetime value from a collection."""
-    from ..visitor import _PrimitiveWithExtension
-
-    if not collection:
-        return None
-    value = collection[0]
-    # Unwrap _PrimitiveWithExtension if present
-    if isinstance(value, _PrimitiveWithExtension):
-        value = value.value
-    if isinstance(value, (FHIRDate, FHIRDateTime)):
-        return value
-    # Try to parse string values
-    if isinstance(value, str):
-        parsed = FHIRDateTime.parse(value)
-        if parsed:
-            return parsed
-        parsed_date = FHIRDate.parse(value)
-        if parsed_date:
-            return parsed_date
-    return None
+    """Return the date or dateTime a collection holds."""
+    value = temporal_value(collection[0]) if collection else None
+    return None if isinstance(value, FHIRTime) else value
 
 
 def _extract_time_value(collection: list[Any]) -> FHIRTime | FHIRDateTime | None:
-    """Extract a time or datetime value from a collection."""
-    from ..visitor import _PrimitiveWithExtension
-
-    if not collection:
-        return None
-    value = collection[0]
-    # Unwrap _PrimitiveWithExtension if present
-    if isinstance(value, _PrimitiveWithExtension):
-        value = value.value
-    if isinstance(value, (FHIRTime, FHIRDateTime)):
-        return value
-    # Try to parse string values
-    if isinstance(value, str):
-        parsed = FHIRDateTime.parse(value)
-        if parsed:
-            return parsed
-        parsed_time = FHIRTime.parse(value)
-        if parsed_time:
-            return parsed_time
-    return None
+    """Return the time or dateTime a collection holds."""
+    value = temporal_value(collection[0]) if collection else None
+    return None if isinstance(value, FHIRDate) else value
 
 
 @FunctionRegistry.register("year")

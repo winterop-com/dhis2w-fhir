@@ -34,7 +34,7 @@ from dhis2w_fhir_engine.evaluation.fhirpath.functions.math import (
     fn_sqrt,
     fn_truncate,
 )
-from dhis2w_fhir_engine.evaluation.fhirpath.visitor import _PrimitiveWithExtension
+from dhis2w_fhir_engine.evaluation.fhirpath.values import FhirPrimitive
 from dhis2w_fhir_engine.evaluation.types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
 
@@ -113,9 +113,15 @@ class TestMathResults:
 
     @pytest.mark.parametrize(
         ("value", "precision", "expected"),
-        [(3.14159, 0, 3.0), (3.14159, 2, 3.14), (2.5, 0, 2.0), (Decimal("1.005"), 2, 1.0)],
+        [
+            (3.14159, 0, Decimal("3")),
+            (3.14159, 2, Decimal("3.14")),
+            (2.5, 0, Decimal("3")),
+            (-2.5, 0, Decimal("-3")),
+            (Decimal("1.005"), 2, Decimal("1.01")),
+        ],
     )
-    def test_round(self, context: EvaluationContext, value: Any, precision: int, expected: float) -> None:
+    def test_round(self, context: EvaluationContext, value: Any, precision: int, expected: Decimal) -> None:
         assert fn_round(context, [value], precision) == [expected]
 
     @pytest.mark.parametrize(("value", "expected"), [(1.9, 1), (-1.9, -1), (Decimal("2.99"), 2)])
@@ -183,7 +189,7 @@ class TestDecimalBoundaries:
         assert fn_high_boundary(context, [quantity]) == []
 
     def test_a_wrapped_primitive_is_unwrapped_first(self, context: EvaluationContext) -> None:
-        wrapped = _PrimitiveWithExtension(Decimal("1.587"), element_name="valueDecimal")
+        wrapped = FhirPrimitive(Decimal("1.587"), element_name="valueDecimal")
         assert fn_low_boundary(context, [wrapped]) == [Decimal("1.58650000")]
 
     @pytest.mark.parametrize("value", ["not a date", {"resourceType": "Patient"}, ["nested"]])
@@ -199,19 +205,17 @@ class TestDateBoundaries:
         assert fn_low_boundary(context, ["2024-03-01T08:30"]) == [
             FHIRDateTime(year=2024, month=3, day=1, hour=8, minute=30, second=0, millisecond=0, tz_offset="+14:00")
         ]
-        assert fn_high_boundary(context, ["2024-03"]) == [
-            FHIRDateTime(year=2024, month=3, day=31, hour=23, minute=59, second=59, millisecond=999, tz_offset="-12:00")
-        ]
+        assert fn_high_boundary(context, ["2024-03"]) == [FHIRDate(year=2024, month=3, day=31)]
 
-    def test_a_date_defaults_to_full_datetime_precision(self, context: EvaluationContext) -> None:
-        assert fn_low_boundary(context, [FHIRDate(year=2024, month=3, day=1)]) == [
-            FHIRDateTime(year=2024, month=3, day=1, hour=0, minute=0, second=0, millisecond=0, tz_offset="+14:00")
-        ]
-        assert fn_high_boundary(context, [FHIRDate(year=2024)]) == [
-            FHIRDateTime(
-                year=2024, month=12, day=31, hour=23, minute=59, second=59, millisecond=999, tz_offset="-12:00"
-            )
-        ]
+    def test_a_date_defaults_to_the_day(self, context: EvaluationContext) -> None:
+        assert fn_low_boundary(context, [FHIRDate(year=2024, month=3)]) == [FHIRDate(year=2024, month=3, day=1)]
+        assert fn_high_boundary(context, [FHIRDate(year=2024)]) == [FHIRDate(year=2024, month=12, day=31)]
+
+    def test_an_element_that_may_be_a_datetime_defaults_to_the_moment(self, context: EvaluationContext) -> None:
+        """A Period that starts and ends on one day runs from its first moment to its last."""
+        day = FhirPrimitive("2024-03-01", element_name="start")
+        assert fn_low_boundary(context, [day]) == [FHIRDateTime.parse("2024-03-01T00:00:00.000+14:00")]
+        assert fn_high_boundary(context, [day]) == [FHIRDateTime.parse("2024-03-01T23:59:59.999-12:00")]
 
     @pytest.mark.parametrize(
         ("precision", "expected_low", "expected_high"),
@@ -443,7 +447,7 @@ class TestDateComponents:
         assert fn_day(context, [value]) == expected
 
     def test_a_wrapped_primitive_is_unwrapped_first(self, context: EvaluationContext) -> None:
-        wrapped = _PrimitiveWithExtension("2024-03-01", element_name="birthDate", resource_type="Patient")
+        wrapped = FhirPrimitive("2024-03-01", element_name="birthDate", resource_type="Patient")
         assert fn_year(context, [wrapped]) == [2024]
         assert fn_month(context, [wrapped]) == [3]
         assert fn_day(context, [wrapped]) == [1]
@@ -505,7 +509,7 @@ class TestTimeComponents:
         assert fn_millisecond(context, [value]) == expected
 
     def test_a_wrapped_primitive_is_unwrapped_first(self, context: EvaluationContext) -> None:
-        wrapped = _PrimitiveWithExtension("08:30:15.250", element_name="valueTime")
+        wrapped = FhirPrimitive("08:30:15.250", element_name="valueTime")
         assert fn_hour(context, [wrapped]) == [8]
         assert fn_minute(context, [wrapped]) == [30]
         assert fn_second(context, [wrapped]) == [15]
