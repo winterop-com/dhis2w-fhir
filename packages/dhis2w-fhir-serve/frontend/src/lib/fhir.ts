@@ -870,10 +870,19 @@ export function identifierSystemBaseOf(questionnaire: Questionnaire): string | n
  * - which is a form this server refuses to capture against anyway.
  */
 export function trackerEnrollmentExtensionUrl(questionnaire: Questionnaire): string | null {
+    return guideExtensionUrl(questionnaire, TRACKER_ENROLLMENT_EXTENSION_SUFFIX)
+}
+
+/**
+ * One of the guide's own extension urls, on the canonical the form declares its type under.
+ *
+ * Every form states its type, so this is where a response finds the guide's spelling when no draft
+ * carries one. Null is a form that states none, and nothing is written for it.
+ */
+export function guideExtensionUrl(questionnaire: Questionnaire, suffix: string): string | null {
     const declared = questionnaire.extension?.find((candidate) => candidate.url.endsWith(FORM_TYPE_EXTENSION_SUFFIX))
     if (declared === undefined) return null
-    const canonical = declared.url.slice(0, declared.url.length - FORM_TYPE_EXTENSION_SUFFIX.length)
-    return `${canonical}${TRACKER_ENROLLMENT_EXTENSION_SUFFIX}`
+    return `${declared.url.slice(0, declared.url.length - FORM_TYPE_EXTENSION_SUFFIX.length)}${suffix}`
 }
 
 /** When the enrollment a registration response creates begins, or null when it states none. */

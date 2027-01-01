@@ -39,7 +39,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
 from enum import StrEnum
 
 import httpx2
@@ -244,6 +244,7 @@ class CaptureDeliverer(BaseModel):
     conversion: ConversionContext | None = None
 
     _guide_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
+    _overwrite_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
     _guide: _DeliveryGuide | None = PrivateAttr(default=None)
     _worker: asyncio.Task[None] | None = PrivateAttr(default=None)
     _wake: asyncio.Event = PrivateAttr(default_factory=asyncio.Event)
@@ -376,7 +377,27 @@ class CaptureDeliverer(BaseModel):
         result = translate_response(response, guide.conversion)
         if result.is_refused:
             raise CaptureNotTranslatedError(tuple(refusal.reason for refusal in result.refusals))
-        overwritten = await asyncio.to_thread(self._replaced_values, result)
+        async with self._overwrite_guard(result):
+            return await self._send(poster, envelope, response, result)
+
+    def _overwrite_guard(self, result: ConversionResult) -> AbstractAsyncContextManager[object]:
+        """Hold the next aggregate capture until this one is filed, where a second sender of a value is refused.
+
+        The check reads the forwarded receipts, so two captures of one cell checked side by side would
+        each find nothing and both be sent.
+        """
+        refuses = self.project.config.forward.overwrites is OverwritePosture.REFUSE
+        return self._overwrite_lock if refuses and result.data_value_set is not None else nullcontext()
+
+    async def _send(
+        self,
+        poster: ImportPoster,
+        envelope: StoredResponseEnvelope,
+        response: QuestionnaireResponse,
+        result: ConversionResult,
+    ) -> DeliveryOutcome:
+        """Post one translated capture, read DHIS2's verdict, and file the receipt where it took the capture."""
+        overwritten = await asyncio.to_thread(self._replaced_values, result, envelope.response_id)
         validate_only = self.mode is CaptureDelivery.VALIDATE_ONLY
         try:
             answer = await post_translation(poster, result, dry_run=validate_only)
@@ -476,12 +497,12 @@ class CaptureDeliverer(BaseModel):
         )
         return _DeliveryGuide(artifacts=artifacts, conversion=conversion)
 
-    def _replaced_values(self, result: ConversionResult) -> tuple[OverwrittenValue, ...]:
+    def _replaced_values(self, result: ConversionResult, response_id: str) -> tuple[OverwrittenValue, ...]:
         """Which values this payload would replace, refusing it whole where the project says so."""
         if result.data_value_set is None:
             return ()
         index = build_forwarded_cell_index(spool_layout(self.project))
-        replaced = index.already_sent(aggregate_cells(result.data_value_set))
+        replaced = index.already_sent(aggregate_cells(result.data_value_set), response_id=response_id)
         if replaced and self.project.config.forward.overwrites is OverwritePosture.REFUSE:
             raise CaptureOverwriteRefusedError(tuple(value.line for value in replaced))
         return replaced

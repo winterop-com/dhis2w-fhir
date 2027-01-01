@@ -371,6 +371,56 @@ async def test_a_value_on_the_default_category_option_combo_answers_the_plain_qu
     }
 
 
+async def test_a_value_of_a_disaggregation_the_form_does_not_ask_is_not_the_plain_answer(
+    data_set_client: httpx2.AsyncClient,
+) -> None:
+    """A data element that lost its disaggregation still holds the old cells, and none of them is its total."""
+    default_combos = respx.get(f"{_HOST}/api/categoryOptionCombos").mock(
+        return_value=httpx.Response(200, json={"categoryOptionCombos": [{"id": _DEFAULT_CATEGORY_OPTION_COMBO}]})
+    )
+    _export(
+        *(
+            _value(
+                _PLAIN_ELEMENT,
+                combo,
+                value,
+                org_unit=_ORG_UNIT_UID,
+                period=_PERIOD,
+                attribute_option_combo=_EDUCATION_COMBO,
+            )
+            for combo, value in ((_DEFAULT_CATEGORY_OPTION_COMBO, "14"), (_FIXED_UNDER_ONE, "5"))
+        )
+    )
+
+    [response] = _matches((await data_set_client.get(_responses_url(_COMBO_DATA_SET_UID))).json())
+
+    assert _answers(response) == {_PLAIN_ELEMENT: [{"valueDecimal": 14}]}
+    assert default_combos.calls.last.request.url.params["filter"] == "name:eq:default"
+
+
+async def test_an_instance_with_a_default_combo_of_its_own_answers_the_plain_question(
+    data_set_client: httpx2.AsyncClient,
+) -> None:
+    """An older instance files undisaggregated values under another UID, which the instance is asked for."""
+    respx.get(f"{_HOST}/api/categoryOptionCombos").mock(
+        return_value=httpx.Response(200, json={"categoryOptionCombos": [{"id": "OldDefault1"}]})
+    )
+    _export(
+        _value(
+            _PLAIN_ELEMENT,
+            "OldDefault1",
+            "14",
+            org_unit=_ORG_UNIT_UID,
+            period=_PERIOD,
+            attribute_option_combo=_EDUCATION_COMBO,
+        )
+    )
+
+    [response] = _matches((await data_set_client.get(_responses_url(_COMBO_DATA_SET_UID))).json())
+
+    assert _answers(response) == {_PLAIN_ELEMENT: [{"valueDecimal": 14}]}
+
+
 async def test_one_combo_can_be_asked_for_on_its_own(data_set_client: httpx2.AsyncClient) -> None:
     """`attributeOptionCombo` narrows the answer to the values filed under one of them."""
     _export(

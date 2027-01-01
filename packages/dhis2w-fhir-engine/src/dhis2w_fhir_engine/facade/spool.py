@@ -396,6 +396,8 @@ def read_received_responses(layout: SpoolLayout) -> SpoolReading:
     for path in _receipt_paths(directory):
         try:
             responses.append(_read_receipt(path, layout))
+        except _ReceiptMovedError:
+            continue
         except _MalformedReceiptError as error:
             quarantined.append(_quarantine(path, layout, str(error)))
     responses.sort(key=lambda response: (response.received_at, response.response_id))
@@ -438,6 +440,8 @@ def read_spooled_receipts(layout: SpoolLayout) -> SpoolContents:
         for path in _receipt_paths(directory):
             try:
                 receipt = _read_envelope(path, state)
+            except _ReceiptMovedError:
+                continue
             except _MalformedReceiptError as error:
                 quarantined.append(_quarantine(path, layout, str(error)))
                 continue
@@ -633,6 +637,10 @@ def sweep_orphan_temporary_files(
                 continue
             swept.append(path.name)
     return tuple(swept)
+
+
+class _ReceiptMovedError(SpoolReadError):
+    """One receipt that left its directory between the listing and the read, which a drain's rename does."""
 
 
 class _MalformedReceiptError(Exception):
@@ -835,6 +843,8 @@ def _read_envelope_body(path: Path) -> dict[str, object]:
     """
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise _ReceiptMovedError(f"{path}: the receipt moved while it was being read") from error
     except OSError as error:
         raise SpoolReadError(f"{path}: the file cannot be read ({error})") from error
     except (UnicodeDecodeError, json.JSONDecodeError) as error:

@@ -36,6 +36,7 @@ from typing import Any
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import Response
@@ -84,7 +85,7 @@ class GenerateInputs(BaseModel):
 @router.get(GENERATE_PATH)
 async def generate_from_questionnaire(request: Request, resource_id: str) -> Response:
     """Answer one served form with a synthetic response, drawn as the query's own inputs steer it."""
-    return _generated(request, resource_id, read_inputs(request.query_params))
+    return await run_in_threadpool(_generated, request, resource_id, read_inputs(request.query_params))
 
 
 @router.post(GENERATE_PATH)
@@ -93,7 +94,8 @@ async def post_generate_from_questionnaire(request: Request, resource_id: str) -
     body = await request.body()
     queried = read_inputs(request.query_params)
     carried = read_body_inputs(body)
-    return _generated(
+    return await run_in_threadpool(
+        _generated,
         request,
         resource_id,
         GenerateInputs(
@@ -226,7 +228,10 @@ def _checked_seed(raw: str) -> int:
 
 
 def _generated(request: Request, resource_id: str, inputs: GenerateInputs) -> Response:
-    """Resolve the named form, generate one response to it, and serialise it as the operation's output."""
+    """Resolve the named form, generate one response to it, and serialise it as the operation's output.
+
+    It runs off the event loop, because a stage form reads the whole spool to find a registration.
+    """
     context = serve_context(request)
     state = capture_state(request)
     entry = context.store.by_type_and_id(QUESTIONNAIRE_RESOURCE_TYPE, resource_id)

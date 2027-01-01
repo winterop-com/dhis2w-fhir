@@ -2149,7 +2149,9 @@ reads that table.
   `QuestionnaireResponse` per organisation unit, period, and attribute option
   combo the values are filed under - the data set's canonical as `questionnaire`,
   the reporting unit as `subject`, the period and the combo as extensions, and one
-  item per cell typed by the very form a submission is validated against. The
+  item per cell typed by the very form a submission is validated against. A value
+  under the default category option combo answers the plain question, and a value of
+  a disaggregation the form does not ask is left out. The
   shape is the capture contract's own, so an aggregate form captured through the
   guide reads back through the guide. `orgUnit` and at least one `period` are
   required, because a read without them is every organisation unit for every
@@ -2362,7 +2364,8 @@ in phases that stop at the first level to find an error.
 - **Where a server is asked to send it, a capture goes to DHIS2 at once, so its sender
   hears DHIS2's answer.** `201` means
   DHIS2 has the data. A refusal answers with DHIS2's reasons and stores nothing.
-  `[forward] overwrites = "refuse"` holds here too, as a `409`. An allowed overwrite
+  `[forward] overwrites = "refuse"` holds here too, as a `409`, and for captures that
+  reach one server at the same moment. An allowed overwrite
   names each value it replaced, as a warning on the answer.
 - **`[serve] delivery` and `--delivery` say otherwise for a run or a project.**
   `validate-only` has DHIS2 grade each capture, answers `200`, and writes nothing.
@@ -2876,6 +2879,9 @@ control per R4 item type.
   it. The alternative is what a reader met before: a full capture page inviting a
   submission the instance refuses, and a Fill button whose only trace was a 422
   in the developer console.
+- **An aggregate form can be sent when no draft arrived.** The period and the
+  organisation unit chosen on the page are written into the submission from the
+  form's own declarations.
 - **A Person control on both registration kinds**, naming who the submission is
   about. **New person** by default - the minted identity, and the only option a
   compiled run offers, which says so rather than offering a search it cannot

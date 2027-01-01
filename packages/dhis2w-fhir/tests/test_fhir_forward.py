@@ -50,7 +50,12 @@ from dhis2w_fhir_engine.facade.forward_records import (
     ForwardImportRecord,
 )
 from dhis2w_fhir_engine.facade.names import is_dhis2_uid
-from dhis2w_fhir_engine.facade.overwrite import build_forwarded_cell_index
+from dhis2w_fhir_engine.facade.overwrite import (
+    AggregateCell,
+    ForwardedCellIndex,
+    ForwardedSubmission,
+    build_forwarded_cell_index,
+)
 from dhis2w_fhir_engine.facade.resources.attribute_combos.builders import (
     build_attribute_combo_artifacts,
     build_attribute_combo_concept_maps,
@@ -1919,6 +1924,22 @@ async def test_the_report_reads_back_in_spool_order_whatever_the_posting_order_w
 def test_one_receipt_always_names_the_same_event_uid() -> None:
     """A receipt-derived identity is a pure function of the receipt, so two translations agree on it."""
     assert receipt_event_uid("A03MvHHogjR-example-1") == receipt_event_uid("A03MvHHogjR-example-1")
+
+
+def test_the_derived_event_uids_are_these_on_every_python() -> None:
+    """A retry and a withdrawal derive the UID again, perhaps under a later Python, so the derivation is pinned."""
+    assert receipt_event_uid("A03MvHHogjR-example-1") == "TMnKkTCXCUR"
+    assert receipt_event_uid("En1aaaaaaaa") == "I6QNcJfL4GM"
+
+
+def test_a_receipt_does_not_replace_its_own_values() -> None:
+    """A drain that stopped after writing the report and before moving the receipt sends that receipt again."""
+    cell = AggregateCell(data_element="De1aaaaaaaa", period="202607", organisation_unit="Ou1aaaaaaaa")
+    index = ForwardedCellIndex()
+    index.record((cell,), ForwardedSubmission(response_id="mine", received_at="2026-08-07T10:00:00Z"))
+
+    assert index.already_sent((cell,), response_id="mine") == ()
+    assert [value.previous_response_id for value in index.already_sent((cell,), response_id="other")] == ["mine"]
 
 
 def test_two_receipts_name_two_events() -> None:

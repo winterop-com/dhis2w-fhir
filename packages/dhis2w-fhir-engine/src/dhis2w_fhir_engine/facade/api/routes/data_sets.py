@@ -77,8 +77,9 @@ from dhis2w_fhir_engine.facade.history.aggregate import (
     RESPONSE_ID_SEPARATOR,
     AggregateProjection,
     response_id,
+    unplaced_category_option_combos,
 )
-from dhis2w_fhir_engine.facade.history.data_values import fetch_data_values
+from dhis2w_fhir_engine.facade.history.data_values import fetch_data_values, fetch_default_category_option_combos
 from dhis2w_fhir_engine.facade.period import parse_period
 from dhis2w_fhir_engine.facade.refusals import (
     FHIR_JSON_MEDIA_TYPE,
@@ -205,6 +206,7 @@ async def read_data_set_responses(request: Request, data_set_uid: str) -> Respon
         return _selection_length(service_base, selection, len(forms))
     count = _requested_count(request)
     page = _page_of(forms, requested_cursor(request.query_params.get(PAGE_PARAMETER)), count)
+    projection = await _with_default_combos(reader, projection, index, page.forms)
     bundle = Bundle(
         type="searchset",
         total=page.total,
@@ -243,6 +245,7 @@ async def read_data_set_response(request: Request, data_set_uid: str, response_i
     found = next((form for form in await _reported_forms(reader, selection) if _matches(form, response_id)), None)
     if found is None:
         raise NotFoundError(RESPONSE_NAME, response_id)
+    projection = await _with_default_combos(reader, projection, index, (found,))
     return JSONResponse(
         content=projection.project(index, found).model_dump(mode="json", exclude_none=True, by_alias=True),
         media_type=FHIR_JSON_MEDIA_TYPE,
@@ -280,6 +283,23 @@ def _projection(request: Request) -> AggregateProjection:
         store=context.store,
         indexes=state.indexes,
         timezone=context.project.config.generate.timezone,
+    )
+
+
+async def _with_default_combos(
+    reader: RegisterReader, projection: AggregateProjection, index: CaptureIndex, forms: tuple[ReportedForm, ...]
+) -> AggregateProjection:
+    """The projection, knowing this instance's own default combo where a value here turns on it."""
+    if not unplaced_category_option_combos(index, forms):
+        return projection
+    try:
+        stated = await fetch_default_category_option_combos(reader)
+    except Dhis2ClientError as error:
+        raise UpstreamError(
+            f"the DHIS2 instance did not say which category option combo is its default: {upstream_refusal_text(error)}"
+        ) from error
+    return projection.model_copy(
+        update={"default_category_option_combos": projection.default_category_option_combos | stated}
     )
 
 

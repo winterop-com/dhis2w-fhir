@@ -357,12 +357,14 @@ class ResponseSpool(BaseModel):
         file would make the id a client was handed at capture time expire on a schedule nothing told
         it. A file that will not parse is quarantined and answers as absent, which is what it now is.
         """
-        for lifecycle in ResponseLifecycle:
+        for lifecycle in (*ResponseLifecycle, *ResponseLifecycle):
             path = self.directory_for(lifecycle) / f"{response_id}.json"
             if path.name.endswith((IMPORT_REPORT_SUFFIX, REFUSAL_RECORD_SUFFIX)) or not path.is_file():
                 continue
             try:
                 return _read_receipt(path, lifecycle)
+            except _ReceiptMovedError:
+                continue
             except _MalformedReceiptError as error:
                 self._quarantine(path, str(error))
                 return None
@@ -395,17 +397,37 @@ class ResponseSpool(BaseModel):
         being one just now, and a listing that named only the latter would go quiet about the former.
         """
         selected = lifecycles or tuple(ResponseLifecycle)
-        found: list[StoredReceipt] = []
+        for _ in range(_READ_ATTEMPTS - 1):
+            found, moved = self._read_once(selected)
+            if not moved:
+                break
+        else:
+            found, _ = self._read_once(selected)
+        return SpoolReading(receipts=found, quarantined=self.malformed())
+
+    def _read_once(self, selected: tuple[ResponseLifecycle, ...]) -> tuple[tuple[StoredReceipt, ...], bool]:
+        """Read the named states once, and whether a receipt moved to another state while that was going on.
+
+        A drain renames receipts under a running server. One that moved after it was read turns up
+        again in the state it moved to, and the later sighting is the one that stands.
+        """
+        found: dict[str, StoredReceipt] = {}
+        moved = False
         for lifecycle in selected:
             directory = self.directory_for(lifecycle)
             if not directory.is_dir():
                 continue
             for path in _receipt_paths(directory):
                 try:
-                    found.append(_read_receipt(path, lifecycle))
+                    receipt = _read_receipt(path, lifecycle)
+                except _ReceiptMovedError:
+                    moved = True
                 except _MalformedReceiptError as error:
                     self._quarantine(path, str(error))
-        return SpoolReading(receipts=tuple(found), quarantined=self.malformed())
+                else:
+                    found.pop(path.name, None)
+                    found[path.name] = receipt
+        return tuple(found.values()), moved
 
     def receipts(self, lifecycles: tuple[ResponseLifecycle, ...] = ()) -> tuple[StoredReceipt, ...]:
         """Read every receipt in the named states off disk, in file-name order per state."""
@@ -598,6 +620,14 @@ def current_instant() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+#: How often a listing is read again when receipts moved between states while it was being read.
+_READ_ATTEMPTS = 3
+
+
+class _ReceiptMovedError(Exception):
+    """One receipt that left its directory between the listing and the read, which a drain's rename does."""
+
+
 class _MalformedReceiptError(Exception):
     """One file that does not read as a receipt, carrying the sentence the quarantine record holds."""
 
@@ -671,6 +701,8 @@ def _read_receipt(path: Path, lifecycle: ResponseLifecycle) -> StoredReceipt:
     """Parse one spooled file into a receipt, naming whichever way it is not one."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise _ReceiptMovedError(path.name) from error
     except OSError as error:
         raise UnreadableReceiptError(f"{path}: the file cannot be read ({error})") from error
     except (UnicodeDecodeError, json.JSONDecodeError) as error:

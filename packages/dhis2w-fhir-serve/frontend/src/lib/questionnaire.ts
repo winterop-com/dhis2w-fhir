@@ -37,6 +37,8 @@ import {
     attributeOptionComboOf,
     ATTRIBUTE_OPTION_COMBO_EXTENSION_SUFFIX,
     ENROLLED_AT_EXTENSION_SUFFIX,
+    guideExtensionUrl,
+    FORM_TYPE_EXTENSION_SUFFIX,
     formTypeOf,
     identifierSystemBaseOf,
     INCIDENT_AT_EXTENSION_SUFFIX,
@@ -1032,7 +1034,7 @@ export function buildQuestionnaireResponse(
         extensionsWithEnrolledAt(withEnrollment, context.enrolledAt),
         context.incidentAt,
     )
-    const withPeriod = extensionsWithReportingPeriod(withDates, context.reportingPeriodIso)
+    const withPeriod = extensionsWithReportingPeriod(questionnaire, withDates, context.reportingPeriodIso)
     const extension =
         existingSubject === null ? withPeriod : extensionsWithSubjectExists(questionnaire, withPeriod)
     const statedSubject = onExtension ? envelope?.subject : (context.reportingUnit ?? envelope?.subject)
@@ -1312,14 +1314,22 @@ export function collectsIncidentDate(questionnaire: Questionnaire): boolean {
  * type is then refused by the server, naming both types, which is a better answer than a client
  * guess at what the operator meant.
  *
+ * Where no draft states a period, one is written from the form's own declaration, because the control
+ * over it is on the page either way and a period somebody chose has to be the period that is sent.
+ *
  * The drafted identifier passes the whole extension through untouched, so a submission nobody
  * edited is byte-for-byte the one `$generate` drew.
  */
-export function extensionsWithReportingPeriod(carried: Extension[], iso: string | null): Extension[] {
+export function extensionsWithReportingPeriod(
+    questionnaire: Questionnaire,
+    carried: Extension[],
+    iso: string | null,
+): Extension[] {
     if (iso === null) return carried
     const stated = periodExtension(carried)
+    if (stated === undefined) return withStatedPeriod(questionnaire, carried, iso)
     const drafted = subExtension(stated, PERIOD_ISO_SUB_EXTENSION)
-    if (stated === undefined || drafted === undefined || drafted.valueString === iso) return carried
+    if (drafted === undefined || drafted.valueString === iso) return carried
     const written: Extension = {
         ...stated,
         extension: (stated.extension ?? []).flatMap((sub) => {
@@ -1328,6 +1338,23 @@ export function extensionsWithReportingPeriod(carried: Extension[], iso: string 
         }),
     }
     return carried.map((candidate) => (candidate === stated ? written : candidate))
+}
+
+/** The extensions with a period the draft never stated, which an aggregate form alone reports for. */
+function withStatedPeriod(questionnaire: Questionnaire, carried: Extension[], iso: string): Extension[] {
+    const url = guideExtensionUrl(questionnaire, PERIOD_EXTENSION_SUFFIX)
+    if (url === null || formTypeOf(questionnaire) !== 'aggregate') return carried
+    const periodType = reportingPeriodTypeOf(questionnaire)
+    const type: Extension[] = periodType === null ? [] : [{ url: PERIOD_TYPE_SUB_EXTENSION, valueCode: periodType }]
+    return [...carried, { url, extension: [{ url: PERIOD_ISO_SUB_EXTENSION, valueString: iso }, ...type] }]
+}
+
+/** What a response states before anybody chose anything: the draft's context, or the form's type alone. */
+function contextExtensions(questionnaire: Questionnaire, envelope: QuestionnaireResponse | null): Extension[] {
+    if (envelope !== null) return envelope.extension ?? []
+    const url = guideExtensionUrl(questionnaire, FORM_TYPE_EXTENSION_SUFFIX)
+    const formKind = formTypeOf(questionnaire)
+    return url === null || formKind === null ? [] : [{ url, valueCode: formKind }]
 }
 
 /** The extensions with an edited enrollment date written into them, for a registration response. */
@@ -1378,7 +1405,7 @@ function extensionsWithAttributeOptionCombo(
     envelope: QuestionnaireResponse | null,
     attributeOptionCombo: Coding | null,
 ): Extension[] {
-    const carried = envelope?.extension ?? []
+    const carried = contextExtensions(questionnaire, envelope)
     if (attributeOptionCombo === null) return [...carried]
     const stated = carried.find((candidate) => candidate.url.endsWith(ATTRIBUTE_OPTION_COMBO_EXTENSION_SUFFIX))
     const url = stated?.url ?? attributeOptionComboExtensionUrl(questionnaire)
