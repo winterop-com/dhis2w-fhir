@@ -58,11 +58,9 @@ class TestIntervalBoundaryValidation:
         with pytest.raises(CQLError, match="the ending boundary must be greater than"):
             evaluator.evaluate_expression(expression)
 
-    def test_incomparable_bounds_are_left_alone(self, evaluator: CQLEvaluator) -> None:
-        result = evaluator.evaluate_expression("Interval['a', 1]")
-        assert result is not None
-        assert result.low == "a"
-        assert result.high == 1
+    def test_bounds_of_two_kinds_are_refused(self, evaluator: CQLEvaluator) -> None:
+        with pytest.raises(CQLError, match="not values of one kind"):
+            evaluator.evaluate_expression("Interval['a', 1]")
 
 
 class TestExtractorArity:
@@ -81,7 +79,7 @@ class TestExtractorArity:
             evaluator.evaluate_expression("point from Interval[1, 10)")
 
     def test_point_from_function_on_a_wide_interval(self, evaluator: CQLEvaluator) -> None:
-        with pytest.raises(CQLError, match="pointFrom requires a unit interval"):
+        with pytest.raises(CQLError, match="point from requires a unit interval"):
             evaluator.evaluate_expression("PointFrom(Interval[1, 10])")
 
 

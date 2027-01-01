@@ -11,7 +11,6 @@ It walks the parse tree and evaluates expressions.
 # pyright: reportIncompatibleMethodOverride=false
 
 import contextlib
-import operator
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -23,12 +22,7 @@ from ..exceptions import CQLError
 from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 from .context import CQLContext
 from .functions import get_registry
-from .functions.intervals import (
-    collapse_intervals,
-    interval_point_timing,
-    interval_timing,
-    point_interval_timing,
-)
+from .functions.intervals import collapse_intervals
 from .library import (
     CodeDefinition,
     CodeSystemDefinition,
@@ -41,7 +35,35 @@ from .library import (
     UsingDefinition,
     ValueSetDefinition,
 )
-from .types import CQLCode, CQLConcept, CQLInterval, CQLRatio, CQLTuple
+from .points import (
+    add_duration,
+    boundaries_crossed,
+    compare_points,
+    duration_unit,
+    is_temporal,
+    predecessor,
+    successor,
+    truncated_quotient,
+    units_between,
+)
+from .timing import TimingPhrase, TimingRelation, evaluate_timing, quantity_of_phrase, read_timing_phrase
+from .types import CQLCode, CQLConcept, CQLInterval, CQLRatio, CQLTuple, all_of, any_of
+
+
+def _source_text(ctx: Any) -> str:
+    """Return a phrase as it is written, with the spaces between its words."""
+    return " ".join(_source_text(child) if child.getChildCount() else child.getText() for child in ctx.getChildren())
+
+
+def _point_from(interval: CQLInterval[Any]) -> Any:
+    """Return the only point an interval holds.
+
+    Raises:
+        CQLError: The interval holds more than one, or it is not known what it holds.
+    """
+    if compare_points(interval.first_point(), interval.last_point()) != 0:
+        raise CQLError(f"point from requires a unit interval, one that holds a single point: {interval}")
+    return interval.start()
 
 
 def _node_text(node: Any) -> str:
@@ -630,22 +652,16 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         # Validate interval: ending boundary must be >= starting boundary
         if low is not None and high is not None:
-            try:
-                if high < low:
-                    raise CQLError(
-                        f"Invalid Interval - the ending boundary ({high}) must be greater than "
-                        f"or equal to the starting boundary ({low})"
-                    )
-                # Also check for empty intervals like Interval[5, 5) or Interval(5, 5]
-                if high == low and (not low_closed or not high_closed):
-                    raise CQLError(
-                        "Invalid Interval - the ending boundary must be greater than "
-                        "or equal to the starting boundary for open intervals"
-                    )
-            except TypeError:
-                pass  # Can't compare types, let it through
+            low, high = _coerce_temporal_operands(low, high, "Interval")
 
-        return CQLInterval(low=low, high=high, low_closed=low_closed, high_closed=high_closed)
+        interval: CQLInterval[Any] = CQLInterval(low=low, high=high, low_closed=low_closed, high_closed=high_closed)
+        compared = compare_points(interval.first_point(), interval.last_point())
+        if compared is not None and compared > 0:
+            raise CQLError(
+                f"Invalid Interval - the ending boundary must be greater than or equal to the starting boundary: "
+                f"{interval}"
+            )
+        return interval
 
     def visitListSelectorTerm(self, ctx: cqlParser.ListSelectorTermContext) -> list[Any]:
         """Visit list selector term."""
@@ -960,22 +976,10 @@ class CQLEvaluatorVisitor(cqlVisitor):
             flipped_op: str = flip_map.get(op) or op
             return self._compare_interval_to_scalar(right, left, flipped_op)
 
-        # Check for datetime uncertainty - if different precision, result is null
-        uncertainty = self._check_datetime_uncertainty(left, right)
-        if uncertainty is True:
+        compared = compare_points(left, right, decimal_seconds=True)
+        if compared is None:
             return None
-
-        comparison: Callable[[Any, Any], Any] | None = {
-            "<": operator.lt,
-            "<=": operator.le,
-            ">": operator.gt,
-            ">=": operator.ge,
-        }.get(op)
-        if comparison is None:
-            return None
-
-        result: bool = comparison(left, right)
-        return result
+        return {"<": compared < 0, "<=": compared <= 0, ">": compared > 0, ">=": compared >= 0}[op]
 
     def _compare_interval_to_scalar(self, interval: CQLInterval, scalar: Any, op: str) -> bool | None:
         """Compare an uncertainty interval to a scalar value.
@@ -1248,55 +1252,26 @@ class CQLEvaluatorVisitor(cqlVisitor):
         return value is not None
 
     def visitMembershipExpression(self, ctx: cqlParser.MembershipExpressionContext) -> bool | None:
-        """Visit membership expression (in, contains).
+        """Visit membership expression (in, contains), with the precision it compares dates to.
 
-        Per CQL spec:
-        - If the element being tested is null, the result is null
-        - If the container is null, the result is false (nothing to contain)
-        - A non-null element is definitively NOT equal to null values in the list,
-          so nulls in the list don't affect the result when searching for non-null elements
+        A null element gives null and a null container false. A null in a list does not match an element
+        that is not null.
         """
         left = self.visit(ctx.expression(0))
         right = self.visit(ctx.expression(1))
         op = _node_text(ctx.getChild(1)).lower()
-
-        if op == "in":
-            # element in container
-            element = left
-            container = right
-
-            # If element is null, result is null (null = x is always null)
-            if element is None:
-                return None
-            # If container is null, result is false
-            if container is None:
-                return False
-            if isinstance(container, list):
-                # Check if element equals any non-null item in container
-                # Nulls in the list don't affect result for non-null elements
-                # because a non-null element is definitively != null
-                return any(item is not None and item == element for item in container)
-            elif isinstance(container, CQLInterval):
-                element, _ = _coerce_temporal_operands(element, container, op)
-                return container.contains(element)
-        elif op == "contains":
-            # container contains element
-            container = left
-            element = right
-
-            # If element is null, result is null
-            if element is None:
-                return None
-            # If container is null, result is false
-            if container is None:
-                return False
-            if isinstance(container, list):
-                # Check if element equals any non-null item in container
-                return any(item is not None and item == element for item in container)
-            elif isinstance(container, CQLInterval):
-                element, _ = _coerce_temporal_operands(element, container, op)
-                return container.contains(element)
-
+        element, container = (left, right) if op == "in" else (right, left)
+        if element is None:
+            return None
+        if container is None:
+            return False
+        if isinstance(container, list):
+            return self._is_member(element, container)
+        if isinstance(container, CQLInterval):
+            specifier = ctx.dateTimePrecisionSpecifier()
+            precision = None if specifier is None else _node_text(specifier.dateTimePrecision()).lower()
+            element, _ = _coerce_temporal_operands(element, container, op)
+            return container.contains(element, precision)
         return None
 
     def visitBetweenExpression(self, ctx: cqlParser.BetweenExpressionContext) -> bool | None:
@@ -1310,8 +1285,9 @@ class CQLEvaluatorVisitor(cqlVisitor):
             return None
 
         value, _ = _coerce_temporal_operands(value, low, "between")
-        is_between: bool = low <= value <= high
-        return is_between
+        between: CQLInterval[Any] = CQLInterval(low=low, high=high)
+        words = [_node_text(child).lower() for child in _rule_contexts(ctx.getChildren())]
+        return between.properly_contains(value) if "properly" in words else between.contains(value)
 
     # =========================================================================
     # Type Operations
@@ -1977,226 +1953,48 @@ class CQLEvaluatorVisitor(cqlVisitor):
         """Visit timing expression (before, after, during, same X as, etc.)."""
         left = self.visit(ctx.expression(0))
         right = self.visit(ctx.expression(1))
-
-        # Get the operator
-        op_text = ""
-        for i in range(1, ctx.getChildCount() - 1):
-            child = ctx.getChild(i)
-            if hasattr(child, "getText"):
-                op_text += _node_text(child).lower() + " "
-        op_text = op_text.strip()
-
+        phrase_ctx = ctx.intervalOperatorPhrase()
+        quantity_ctx = quantity_of_phrase(phrase_ctx)
+        phrase = read_timing_phrase(phrase_ctx, None if quantity_ctx is None else self.visitQuantity(quantity_ctx))
         if left is not None and right is not None:
-            left, right = _coerce_temporal_operands(left, right, op_text)
+            left, right = _coerce_temporal_operands(left, right, _source_text(phrase_ctx))
 
-        # Handle "same X as" expressions (concurrentWithIntervalOperatorPhrase)
-        if "same" in op_text and "as" in op_text:
-            if left is None or right is None:
-                return None
-            return self._same_as(left, right, op_text)
-
-        # Handle "same X or before/after" and "on or before/after" expressions
-        # Note: parser may return "orafter"/"orbefore" or "or after"/"or before"
-        # Only for point-to-point comparisons (DateTime/Time), not intervals
-        has_or_before = "orbefore" in op_text or "or before" in op_text
-        has_or_after = "orafter" in op_text or "or after" in op_text
-        is_point_comparison = not isinstance(left, CQLInterval) and not isinstance(right, CQLInterval)
-        if is_point_comparison and ("same" in op_text or "on" in op_text) and (has_or_before or has_or_after):
-            if left is None or right is None:
-                return None
-            return self._same_or_before_after(left, right, op_text)
-
-        # Handle list timing operations (includes, included in)
-        # For includes: null includes X -> False, X includes null -> depends
-        # For included in: null included in X -> depends, X included in null -> False
-        if "includes" in op_text or "included in" in op_text or "during" in op_text:
-            is_includes = "includes" in op_text and "included" not in op_text
-            is_included_in = not is_includes and ("included in" in op_text or "during" in op_text)
-            # "includes" - if container (left) is null, return False
-            if is_includes and left is None:
-                return False
-            # "included in" - if container (right) is null, return False
-            if is_included_in and right is None:
-                return False
-
+        # A null container holds nothing; anything else said about null is null
+        if phrase.relation is TimingRelation.INCLUDES and left is None:
+            return False
+        if phrase.relation is TimingRelation.INCLUDED_IN and right is None:
+            return False
         if isinstance(left, list) or isinstance(right, list):
-            return self._list_timing(left, right, op_text)
+            return self._list_timing(phrase, left, right)
+        return evaluate_timing(phrase, left, right)
 
-        if left is None or right is None:
-            return None
+    def _list_timing(self, phrase: TimingPhrase, left: Any, right: Any) -> bool | None:
+        """Evaluate `includes` and `included in` between lists, or between a list and one element.
 
-        # Handle "starts/ends X on or before/after" with quantity offset for intervals
-        # E.g., "Interval1 starts 1 day or less on or after day of start of Interval2"
-        if isinstance(left, CQLInterval) and ("starts" in op_text or "ends" in op_text):
-            # Extract start or end point of left interval
-            left_point = left.low if "starts" in op_text else left.high
-
-            if left_point is not None and not isinstance(right, CQLInterval):
-                # Compare left point to right point with quantity offset
-                result = self._timing_with_quantity_offset(left_point, right, op_text, ctx)
-                if result is not None:
-                    return result
-
-        # Handle interval timing
-        if isinstance(left, CQLInterval) and isinstance(right, CQLInterval):
-            # Check for precision-aware interval containment
-            if "included in" in op_text or "during" in op_text:
-                precision = self._extract_precision(op_text)
-                if precision:
-                    # If precision specified, check if left interval has that precision
-                    if not self._has_precision(left.low, precision) or not self._has_precision(left.high, precision):
-                        return None  # Uncertain due to insufficient precision
-                else:
-                    # No explicit precision - check if containing interval has higher precision
-                    container_precision = self._get_max_precision(right.low, right.high)
-                    left_precision = self._get_max_precision(left.low, left.high)
-                    if container_precision and left_precision and container_precision > left_precision:
-                        return None  # Uncertain due to precision mismatch
-            elif "includes" in op_text:
-                precision = self._extract_precision(op_text)
-                if precision:
-                    # If precision specified, check if right interval has that precision
-                    if not self._has_precision(right.low, precision) or not self._has_precision(right.high, precision):
-                        return None  # Uncertain due to insufficient precision
-                else:
-                    # No explicit precision - check if contained interval has lower precision
-                    container_precision = self._get_max_precision(left.low, left.high)
-                    right_precision = self._get_max_precision(right.low, right.high)
-                    if container_precision and right_precision and container_precision > right_precision:
-                        return None  # Uncertain due to precision mismatch
-            return interval_timing(left, right, op_text)
-        elif isinstance(left, CQLInterval):
-            # Check for precision-aware interval containment (includes, contains)
-            if "includes" in op_text or "contains" in op_text:
-                precision = self._extract_precision(op_text)
-                if precision:
-                    # If precision specified, check if point has that precision
-                    if not self._has_precision(right, precision):
-                        return None  # Uncertain due to insufficient precision
-                else:
-                    # No explicit precision - check if interval has higher precision than point
-                    interval_precision = self._get_max_precision(left.low, left.high)
-                    point_precision = self._get_point_precision(right)
-                    if interval_precision and point_precision and interval_precision > point_precision:
-                        return None  # Uncertain due to precision mismatch
-            return interval_point_timing(left, right, op_text)
-        elif isinstance(right, CQLInterval):
-            # Check for precision-aware interval containment
-            if "in" in op_text or "included" in op_text or "during" in op_text:
-                precision = self._extract_precision(op_text)
-                if precision:
-                    # If precision specified, check if point has that precision
-                    if not self._has_precision(left, precision):
-                        return None  # Uncertain due to insufficient precision
-                else:
-                    # No explicit precision - check if interval has higher precision than point
-                    interval_precision = self._get_max_precision(right.low, right.high)
-                    point_precision = self._get_point_precision(left)
-                    if interval_precision and point_precision and interval_precision > point_precision:
-                        return None  # Uncertain due to precision mismatch
-            return point_interval_timing(left, right, op_text)
-
-        # Handle point comparisons with optional precision
-        # e.g., "after year of", "before month of"
-        precision = self._extract_precision(op_text)
-
-        if precision:
-            # Compare at specified precision
-            left_trunc = self._truncate_to_precision(left, precision)
-            right_trunc = self._truncate_to_precision(right, precision)
-            if left_trunc is None or right_trunc is None:
-                # If we can't truncate to the requested precision, check if we can
-                # determine the result from higher-level components.
-                # E.g., "DateTime(2005, 10, 10) after day of DateTime(2005, 9)"
-                # We can't get "day of" DateTime(2005, 9), but Oct is after Sept.
-                result = self._compare_datetime_uncertain_precision(left, right, precision, op_text)
-                if result is not None:
-                    return result
-                return None
-            if "before" in op_text:
-                truncated_is_before: bool = left_trunc < right_trunc
-                return truncated_is_before
-            elif "after" in op_text:
-                truncated_is_after: bool = left_trunc > right_trunc
-                return truncated_is_after
+        A list says whether it holds null; whether null is in a list is null.
+        """
+        if phrase.relation is TimingRelation.INCLUDES:
+            container, held = left, right
+        elif phrase.relation is TimingRelation.INCLUDED_IN:
+            container, held = right, left
         else:
-            # No precision - full comparison
-            if "before" in op_text:
-                is_before: bool = left < right
-                return is_before
-            elif "after" in op_text:
-                is_after: bool = left > right
-                return is_after
-
-        return None
-
-    def _list_timing(self, left: Any, right: Any, op_text: str) -> bool | None:
-        """Handle list timing operations (includes, included in, properly variants).
-
-        Null handling:
-        - list includes single_null → null (can't determine if list includes null)
-        - list includes list_with_nulls → computed (list membership can be determined)
-        - single_null included in list → null (can't determine if null is in list)
-        """
-        proper = "properly" in op_text
-
-        if "includes" in op_text and "included" not in op_text:
-            # left includes right - all elements of right must be in left
-            if isinstance(left, list):
-                if isinstance(right, list):
-                    # List vs list - can compare even with nulls in lists
-                    return self._list_includes(left, right, proper)
-                else:
-                    # Single element - check if list contains element
-                    # For "list includes null":
-                    #   - includes -> null (uncertain)
-                    #   - properly includes -> false (list doesn't contain null)
-                    return self._list_contains_element(left, right, proper, check_container_membership=proper)
             return None
-
-        if "included in" in op_text or "during" in op_text:
-            # left included in right - all elements of left must be in right
-            if isinstance(right, list):
-                if isinstance(left, list):
-                    # List vs list - can compare even with nulls in lists
-                    return self._list_includes(right, left, proper)
-                else:
-                    # Single element - check if element is in list
-                    # For "null included in list":
-                    #   - included in -> null (uncertain)
-                    #   - properly included in -> false (null not in list)
-                    return self._list_contains_element(right, left, proper, check_container_membership=proper)
+        if not isinstance(container, list):
             return None
+        if isinstance(held, list):
+            return self._list_includes(container, held, phrase.proper)
+        return self._list_contains_element(container, held, phrase.proper, check_container_membership=phrase.proper)
 
-        return None
+    def _list_includes(self, container: list[Any], contained: list[Any], proper: bool) -> bool | None:
+        """Report whether a list holds every element of another, and for `proper` something more."""
+        answer = all_of(*(self._is_member(element, container) for element in contained))
+        return all_of(answer, len(container) > len(contained)) if proper else answer
 
-    def _list_includes(self, container: list, contained: list, proper: bool) -> bool | None:
-        """Check if container list includes all elements of contained list.
-
-        Returns True if all elements of contained are in container.
-        For 'properly includes', container must have at least one additional element.
-        """
-        if not contained:
-            # Empty list is included in any list
-            # For proper includes, container must have elements
-            if proper:
-                return len(container) > 0
-            return True
-
-        # Check each element in contained
-        for elem in contained:
-            if elem is None:
-                # Null element - check if container has any null
-                if not any(x is None for x in container):
-                    return False
-            else:
-                if elem not in container:
-                    return False
-
-        if proper:
-            # For proper includes, container must have more elements
-            return len(container) > len(contained)
-        return True
+    def _is_member(self, element: Any, container: list[Any]) -> bool | None:
+        """Report whether a list holds an element equal to this one. Null is a member where the list holds null."""
+        if element is None:
+            return any(item is None for item in container)
+        return any_of(*(self._equals(item, element, False) for item in container if item is not None))
 
     def _list_contains_element(
         self, container: list, element: Any, proper: bool, check_container_membership: bool = True
@@ -2228,559 +2026,8 @@ class CQLEvaluatorVisitor(cqlVisitor):
                 # "null included in list" - unknown value, can't determine
                 return None
 
-        # Handle precision-aware comparison for FHIRTime and FHIRDateTime
-        found = False
-        uncertain = False
-
-        for item in container:
-            if item is None:
-                continue  # Skip nulls in list
-
-            # Use precision-aware comparison if available
-            if hasattr(element, "equals_with_uncertainty") and type(element) is type(item):
-                result = element.equals_with_uncertainty(item)
-                if result is True:
-                    found = True
-                    break
-                elif result is None:
-                    uncertain = True  # Precision mismatch makes result uncertain
-            elif element == item:
-                found = True
-                break
-
-        if uncertain and not found:
-            # Could potentially match but uncertain due to precision
-            return None
-
-        if proper:
-            # For proper contains, list must have more than just this element
-            return found and len(container) > 1
-        return found
-
-    def _extract_precision(self, op_text: str) -> str | None:
-        """Extract precision from timing operator text.
-
-        Examples:
-            "after year of" -> "year"
-            "before month of" -> "month"
-            "after" -> None (no precision)
-        """
-        op_lower = op_text.lower()
-        precisions = ["millisecond", "second", "minute", "hour", "day", "month", "year"]
-        for p in precisions:
-            if p in op_lower:
-                return p
-        return None
-
-    def _truncate_to_precision(self, value: Any, precision: str) -> Any:
-        """Truncate a datetime/time value to the specified precision for comparison.
-
-        Returns a tuple of components up to the precision level.
-        """
-        components = self._datetime_components(value)
-        if components is None:
-            return None
-
-        precision_map = {
-            "year": 1,
-            "month": 2,
-            "day": 3,
-            "hour": 4,
-            "minute": 5,
-            "second": 6,
-            "millisecond": 7,
-        }
-        num_components = precision_map.get(precision, 7)
-
-        # Truncate to the specified precision
-        truncated = tuple(components[:num_components])
-
-        # If any component is None within the truncated range, return None
-        for i, comp in enumerate(truncated):
-            if comp is None:
-                # For Time values (first 3 are None), skip those
-                if i < 3 and components[0] is None:
-                    continue
-                return None
-
-        return truncated
-
-    def _get_point_precision(self, value: Any) -> int | None:
-        """Get the precision level of a datetime/time value.
-
-        Returns an integer where:
-        0=year, 1=month, 2=day, 3=hour, 4=minute, 5=second, 6=millisecond
-        """
-        components = self._datetime_components(value, normalize_timezone=False)
-        if components is None:
-            return None
-
-        # For Time values, first 3 components are None, so start at hour (3)
-        start_index = 0
-        if components[0] is None and components[1] is None and components[2] is None:
-            start_index = 3
-
-        # Find the highest precision that has a value
-        highest = None
-        for i in range(start_index, len(components)):
-            if components[i] is not None:
-                highest = i
-        return highest
-
-    def _get_max_precision(self, val1: Any, val2: Any) -> int | None:
-        """Get the maximum precision between two datetime/time values."""
-        p1 = self._get_point_precision(val1)
-        p2 = self._get_point_precision(val2)
-        if p1 is None and p2 is None:
-            return None
-        if p1 is None:
-            return p2
-        if p2 is None:
-            return p1
-        return max(p1, p2)
-
-    def _has_precision(self, value: Any, precision: str) -> bool:
-        """Check if a datetime/time value has the specified precision.
-
-        For example, @T12:00:00 has second precision but not millisecond precision.
-        """
-        precision_map = {
-            "year": 0,
-            "month": 1,
-            "day": 2,
-            "hour": 3,
-            "minute": 4,
-            "second": 5,
-            "millisecond": 6,
-        }
-        required_index = precision_map.get(precision, 6)
-
-        components = self._datetime_components(value, normalize_timezone=False)
-        if components is None:
-            return False
-
-        # For Time values, first 3 components (year, month, day) are None, so adjust
-        start_index = 0
-        if components[0] is None and components[1] is None and components[2] is None:
-            start_index = 3  # Skip date components for Time
-
-        # Check if all components up to required_index are present
-        return all(i < len(components) and components[i] is not None for i in range(start_index, required_index + 1))
-
-    def _same_as(self, left: Any, right: Any, op_text: str) -> bool | None:
-        """Handle 'same X as' precision-aware comparison."""
-        # Parse precision from op_text (e.g., "sameyearas" or "same year as" -> "year")
-        # The op_text might not have spaces, so extract precision by pattern matching
-
-        op_lower = op_text.lower().replace(" ", "")
-        precision = None
-
-        # Known precisions
-        precisions = ["millisecond", "second", "minute", "hour", "day", "month", "year"]
-        for p in precisions:
-            if f"same{p}as" in op_lower:
-                precision = p
-                break
-
-        # Default precision if not specified (e.g., "sameas" without precision)
-        if precision is None:
-            # Compare at the lowest common precision
-            precision = "millisecond"
-
-        # Map precision to component indices
-        # For DateTime: [year, month, day, hour, minute, second, millisecond]
-        # For Time: [None, None, None, hour, minute, second, millisecond]
-        precision_map = {
-            "year": 0,
-            "month": 1,
-            "day": 2,
-            "hour": 3,
-            "minute": 4,
-            "second": 5,
-            "millisecond": 6,
-        }
-        precision_index = precision_map.get(precision)
-        if precision_index is None:
-            return None
-
-        # Get components from datetime/time values
-        left_components = self._datetime_components(left)
-        right_components = self._datetime_components(right)
-
-        if left_components is None or right_components is None:
-            return None
-
-        # Determine start index based on whether we're comparing Time or DateTime
-        # Time values have None for year/month/day, so start from hour (index 3)
-        is_time_comparison = (
-            left_components[0] is None
-            and left_components[1] is None
-            and left_components[2] is None
-            and right_components[0] is None
-            and right_components[1] is None
-            and right_components[2] is None
-        )
-
-        if is_time_comparison:
-            start_index = 3  # Start from hour for Time comparisons
-            if precision_index < 3:
-                return None  # Can't compare year/month/day on Time values
-        else:
-            start_index = 0
-
-        # Compare components from start_index to the specified precision
-        for i in range(start_index, precision_index + 1):
-            left_val = left_components[i] if i < len(left_components) else None
-            right_val = right_components[i] if i < len(right_components) else None
-
-            # If either value is None at this precision, result is uncertain
-            if left_val is None or right_val is None:
-                return None
-
-            if left_val != right_val:
-                return False
-
-        return True
-
-    def _same_or_before_after(self, left: Any, right: Any, op_text: str) -> bool | None:
-        """Handle 'same X or before/after' precision-aware comparison."""
-        op_lower = op_text.lower().replace(" ", "")
-        is_before = "orbefore" in op_lower
-        is_after = "orafter" in op_lower
-
-        # Extract precision
-        precisions = ["millisecond", "second", "minute", "hour", "day", "month", "year"]
-        precision = None
-        for p in precisions:
-            if f"same{p}or" in op_lower:
-                precision = p
-                break
-
-        if precision is None:
-            # Default to millisecond precision
-            precision = "millisecond"
-
-        precision_map = {
-            "year": 0,
-            "month": 1,
-            "day": 2,
-            "hour": 3,
-            "minute": 4,
-            "second": 5,
-            "millisecond": 6,
-        }
-        precision_index = precision_map.get(precision)
-        if precision_index is None:
-            return None
-
-        left_components = self._datetime_components(left)
-        right_components = self._datetime_components(right)
-
-        if left_components is None or right_components is None:
-            return None
-
-        # Determine if this is a time-only comparison
-        is_time_comparison = (
-            left_components[0] is None
-            and left_components[1] is None
-            and left_components[2] is None
-            and right_components[0] is None
-            and right_components[1] is None
-            and right_components[2] is None
-        )
-
-        if is_time_comparison:
-            start_index = 3
-            if precision_index < 3:
-                return None
-        else:
-            start_index = 0
-
-        # Compare components up to the specified precision
-        for i in range(start_index, precision_index + 1):
-            left_val = left_components[i] if i < len(left_components) else None
-            right_val = right_components[i] if i < len(right_components) else None
-
-            # If either value is None at this precision, result is uncertain
-            if left_val is None or right_val is None:
-                return None
-
-            if left_val < right_val:
-                # left is before right at this component
-                return is_before
-            elif left_val > right_val:
-                # left is after right at this component
-                return is_after
-
-        # All components are equal up to precision - "same X"
-        return True
-
-    def _timing_with_quantity_offset(self, left_point: Any, right_point: Any, op_text: str, ctx: Any) -> bool | None:
-        """Handle timing expressions with quantity offset like '1 day or less on or after day of'.
-
-        Args:
-            left_point: The extracted point from left interval (start or end)
-            right_point: The right comparison point
-            op_text: The operator text (e.g., 'starts1dayor lesson orafterdayof')
-            ctx: The parser context
-
-        Returns:
-            True if the constraint is satisfied, False otherwise, None for uncertainty.
-        """
-        op_lower = op_text.lower().replace(" ", "")
-
-        # Parse temporal relationship
-        is_before = "orbefore" in op_lower or "before" in op_lower and "onor" in op_lower
-        is_after = "orafter" in op_lower or "after" in op_lower and "onor" in op_lower
-
-        # If neither before nor after, try to parse from the context
-        if not is_before and not is_after:
-            if "before" in op_lower:
-                is_before = True
-            elif "after" in op_lower:
-                is_after = True
-            else:
-                return None
-
-        # Extract precision from "dayof", "monthof", etc.
-        precisions = ["millisecond", "second", "minute", "hour", "day", "month", "year"]
-        precision = None
-        for p in precisions:
-            if f"{p}of" in op_lower:
-                precision = p
-                break
-
-        # Extract quantity offset (e.g., "1day")
-        # Look for patterns like "1day", "2hours", etc.
-        quantity_value = None
-        quantity_unit = None
-        import re
-
-        # Match patterns like "1day", "2hours", "1dayor" etc.
-        qty_match = re.search(r"(\d+)(year|month|week|day|hour|minute|second|millisecond)s?", op_lower)
-        if qty_match:
-            quantity_value = int(qty_match.group(1))
-            quantity_unit = qty_match.group(2)
-
-        # Check for "or less" or "or more" qualifier
-        is_or_less = "orless" in op_lower
-        is_or_more = "ormore" in op_lower
-
-        # If no quantity, this isn't the right handler
-        if quantity_value is None or quantity_unit is None:
-            return None
-
-        # Get datetime components
-        left_components = self._datetime_components(left_point, normalize_timezone=False)
-        right_components = self._datetime_components(right_point, normalize_timezone=False)
-
-        if left_components is None or right_components is None:
-            return None
-
-        # Get precision index for comparison
-        precision_map = {
-            "year": 0,
-            "month": 1,
-            "day": 2,
-            "hour": 3,
-            "minute": 4,
-            "second": 5,
-            "millisecond": 6,
-        }
-        precision_index = precision_map.get(precision, 2) if precision else 2  # Default to day
-
-        # First check: temporal relationship at precision
-        # For "on or after", left must be >= right at precision
-        # For "on or before", left must be <= right at precision
-
-        # Truncate to precision for comparison
-        left_trunc = left_components[: precision_index + 1]
-        right_trunc = right_components[: precision_index + 1]
-
-        # Fill with zeros if needed for comparison
-        while len(left_trunc) < precision_index + 1:
-            left_trunc.append(0)
-        while len(right_trunc) < precision_index + 1:
-            right_trunc.append(0)
-
-        # Check for None values
-        for i in range(len(left_trunc)):
-            if left_trunc[i] is None:
-                left_trunc[i] = 0
-            if right_trunc[i] is None:
-                right_trunc[i] = 0
-
-        # Compare at precision
-        temporal_ok = False
-        if is_after:
-            # "on or after" - left >= right at precision
-            temporal_ok = tuple(left_trunc) >= tuple(right_trunc)
-        elif is_before:
-            # "on or before" - left <= right at precision
-            temporal_ok = tuple(left_trunc) <= tuple(right_trunc)
-
-        if not temporal_ok:
-            return False
-
-        # Second check: quantity offset constraint
-        # Calculate difference in the quantity unit
-        diff = self._calculate_difference(left_point, right_point, quantity_unit)
-        if diff is None:
-            return None
-
-        # Absolute difference
-        abs_diff = abs(diff)
-
-        # Check constraint
-        if is_or_less:
-            return abs_diff <= quantity_value
-        elif is_or_more:
-            return abs_diff >= quantity_value
-        else:
-            # Exact match
-            return abs_diff == quantity_value
-
-    def _calculate_difference(self, left: Any, right: Any, unit: str) -> int | None:
-        """Calculate the difference between two datetime values in the specified unit."""
-        left_dt = self._to_datetime_with_defaults(left, preserve_local=True)
-        right_dt = self._to_datetime_with_defaults(right, preserve_local=True)
-
-        if left_dt is None or right_dt is None:
-            return None
-
-        delta = left_dt - right_dt
-        total_seconds = delta.total_seconds()
-
-        unit_lower = unit.lower()
-        if unit_lower in ("year", "years"):
-            # Approximate - use 365 days
-            return int(total_seconds / (365 * 24 * 3600))
-        elif unit_lower in ("month", "months"):
-            # Approximate - use 30 days
-            return int(total_seconds / (30 * 24 * 3600))
-        elif unit_lower in ("week", "weeks"):
-            return int(total_seconds / (7 * 24 * 3600))
-        elif unit_lower in ("day", "days"):
-            return int(total_seconds / (24 * 3600))
-        elif unit_lower in ("hour", "hours"):
-            return int(total_seconds / 3600)
-        elif unit_lower in ("minute", "minutes"):
-            return int(total_seconds / 60)
-        elif unit_lower in ("second", "seconds"):
-            return int(total_seconds)
-        elif unit_lower in ("millisecond", "milliseconds"):
-            return int(total_seconds * 1000)
-
-        return None
-
-    def _compare_datetime_uncertain_precision(self, left: Any, right: Any, precision: str, op_text: str) -> bool | None:
-        """Compare datetimes when one doesn't have the requested precision.
-
-        This handles cases like "DateTime(2005, 10, 10) after day of DateTime(2005, 9)"
-        where right doesn't have day precision, but we can determine the result
-        from higher-level components (year=2005, month=10 vs month=9).
-
-        Returns:
-            True/False if we can determine the result, None if uncertain.
-        """
-        # Get components for comparison
-        left_components = self._datetime_components(left, normalize_timezone=False)
-        right_components = self._datetime_components(right, normalize_timezone=False)
-
-        if left_components is None or right_components is None:
-            return None
-
-        # Precision hierarchy: year=0, month=1, day=2, hour=3, minute=4, second=5, ms=6
-        precision_map = {
-            "year": 0,
-            "month": 1,
-            "day": 2,
-            "hour": 3,
-            "minute": 4,
-            "second": 5,
-            "millisecond": 6,
-        }
-        target_precision = precision_map.get(precision.lower())
-        if target_precision is None:
-            return None
-
-        is_before = "before" in op_text.lower()
-        is_after = "after" in op_text.lower()
-
-        if not is_before and not is_after:
-            return None
-
-        # Compare components from highest to lowest precision
-        # If we find a definitive difference before reaching the uncertain component, return
-        for i in range(target_precision + 1):
-            left_val = left_components[i] if i < len(left_components) else None
-            right_val = right_components[i] if i < len(right_components) else None
-
-            # If both have values at this level, compare
-            if left_val is not None and right_val is not None:
-                if left_val < right_val:
-                    # Left is definitely before right
-                    return is_before
-                elif left_val > right_val:
-                    # Left is definitely after right
-                    return is_after
-                # If equal, continue to next level
-            elif left_val is not None and right_val is None:
-                # Right doesn't have this precision level
-                # We can't determine the result at this level, but if we're at a
-                # higher level and found equality, we need to check if left's
-                # remaining components push it definitively one way.
-                # For "after": left is after if its remaining values are positive enough
-                # For "before": left is before if its remaining values are small enough
-                # This is uncertain - return None
-                return None
-            elif left_val is None and right_val is not None:
-                # Left doesn't have this precision level
-                return None
-            # Both None - uncertain at this level
-
-        return None
-
-    def _datetime_components(self, value: Any, normalize_timezone: bool = True) -> list[int | None] | None:
-        """Get datetime/time components as a list [year, month, day, hour, minute, second, ms].
-
-        Args:
-            value: FHIRDateTime, FHIRDate, or FHIRTime
-            normalize_timezone: If True, convert timezone-aware datetimes to UTC
-        """
-        if hasattr(value, "year"):  # FHIRDateTime or FHIRDate
-            # For timezone-aware FHIRDateTime, normalize to UTC
-            if normalize_timezone and hasattr(value, "tz_offset") and value.tz_offset and value.hour is not None:
-                utc_tuple = value._to_utc_tuple()
-                return [
-                    utc_tuple[0],  # year
-                    utc_tuple[1],  # month
-                    utc_tuple[2],  # day
-                    utc_tuple[3],  # hour
-                    utc_tuple[4],  # minute
-                    utc_tuple[5],  # second
-                    utc_tuple[6],  # millisecond
-                ]
-            return [
-                getattr(value, "year", None),
-                getattr(value, "month", None),
-                getattr(value, "day", None),
-                getattr(value, "hour", None),
-                getattr(value, "minute", None),
-                getattr(value, "second", None),
-                getattr(value, "millisecond", None),
-            ]
-        elif hasattr(value, "hour") and not hasattr(value, "year"):  # FHIRTime
-            return [
-                None,  # year
-                None,  # month
-                None,  # day
-                value.hour,
-                value.minute,
-                value.second,
-                value.millisecond,
-            ]
-        return None
+        found = self._is_member(element, container)
+        return all_of(found, len(container) > 1) if proper else found
 
     # =========================================================================
     # Duration and Difference Expressions
@@ -2809,13 +2056,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if start is None or end is None:
             return None
 
-        # Check if there's precision uncertainty
-        uncertain = self._has_precision_uncertainty(start, end, precision)
-        if uncertain:
-            return self._date_diff_uncertain(start, end, precision)
-
-        # Duration uses elapsed time calculation
-        return self._date_diff(start, end, precision, is_duration=True)
+        return self._distance(start, end, precision, units_between)
 
     def visitDifferenceBetweenExpression(
         self, ctx: cqlParser.DifferenceBetweenExpressionContext
@@ -2840,13 +2081,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if start is None or end is None:
             return None
 
-        # Check if there's precision uncertainty
-        uncertain = self._has_precision_uncertainty(start, end, precision)
-        if uncertain:
-            return self._date_diff_uncertain(start, end, precision)
-
-        # Difference uses calendar boundary calculation
-        return self._date_diff(start, end, precision, is_duration=False)
+        return self._distance(start, end, precision, boundaries_crossed)
 
     def visitTimeUnitExpressionTerm(self, ctx: cqlParser.TimeUnitExpressionTermContext) -> Any:
         """Visit time unit expression (year from X, month from X, date from X, time from X, etc.)."""
@@ -2929,9 +2164,9 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         if isinstance(value, CQLInterval):
             if boundary == "start":
-                return value.low
+                return value.start()
             elif boundary == "end":
-                return value.high
+                return value.end()
 
         return None
 
@@ -2946,11 +2181,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
             if expressions:
                 value = self.visit(expressions[0])
                 if isinstance(value, list):
-                    # If any element is null (from Interval(null, null)), return null
-                    if any(i is None for i in value):
-                        return None
-                    intervals = [i for i in value if isinstance(i, CQLInterval)]
-                    return collapse_intervals(intervals, CQLInterval)
+                    return collapse_intervals(value)
             return []
 
         elif op == "expand":
@@ -3235,12 +2466,12 @@ class CQLEvaluatorVisitor(cqlVisitor):
         # Interval functions
         if name_lower in ("start", "startof"):
             if args and isinstance(args[0], CQLInterval):
-                return args[0].low
+                return args[0].start()
             return None
 
         if name_lower in ("end", "endof"):
             if args and isinstance(args[0], CQLInterval):
-                return args[0].high
+                return args[0].end()
             return None
 
         if name_lower in ("width", "widthof"):
@@ -3251,29 +2482,18 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if name_lower in ("size", "sizeof"):
             if args and isinstance(args[0], CQLInterval):
                 interval = args[0]
-                if interval.low is None or interval.high is None:
-                    return None
-                width = interval.high - interval.low
-                if isinstance(width, int):
-                    width += 1 if interval.low_closed and interval.high_closed else 0
-                return width
+                width = interval.width()
+                return width + 1 if isinstance(width, int) else width
             return None
 
         if name_lower == "pointfrom":
             if args and isinstance(args[0], CQLInterval):
-                interval = args[0]
-                if interval.low == interval.high and interval.low_closed and interval.high_closed:
-                    return interval.low
-                raise CQLError("pointFrom requires a unit interval")
+                return _point_from(args[0])
             return args[0] if args else None
 
         if name_lower == "collapse":
             if args and isinstance(args[0], list):
-                # If any element is null (from Interval(null, null)), return null
-                if any(i is None for i in args[0]):
-                    return None
-                intervals = [i for i in args[0] if isinstance(i, CQLInterval)]
-                return collapse_intervals(intervals, CQLInterval)
+                return collapse_intervals(args[0])
             return []
 
         if name_lower == "expand":
@@ -3308,7 +2528,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         if name_lower == "datediff":
             if len(args) >= 2:
-                return self._date_diff(args[0], args[1], "day")
+                return self._distance(args[0], args[1], "day", boundaries_crossed)
             return None
 
         # Clinical age functions (need context)
@@ -3470,17 +2690,15 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         # Quantity + Quantity
         if isinstance(left, Quantity) and isinstance(right, Quantity):
-            if left.unit == right.unit:
-                return Quantity(value=left.value + right.value, unit=left.unit)
-            return None
+            return left.combined_with(right)
 
         # Date/DateTime + Quantity (duration)
-        if isinstance(left, (FHIRDate, FHIRDateTime, date, datetime)) and isinstance(right, Quantity):
-            return self._add_duration(left, int(right.value), right.unit)
+        if is_temporal(left) and isinstance(right, Quantity):
+            return add_duration(left, right.value, right.unit)
 
         # Quantity + Date/DateTime
-        if isinstance(right, (FHIRDate, FHIRDateTime, date, datetime)) and isinstance(left, Quantity):
-            return self._add_duration(right, int(left.value), left.unit)
+        if is_temporal(right) and isinstance(left, Quantity):
+            return add_duration(right, left.value, left.unit)
 
         # The isinstance chain above leaves a union the checker will not add, because an interval with
         # an open bound falls through to here; addition is left to the values themselves.
@@ -3517,13 +2735,11 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         # Quantity - Quantity
         if isinstance(left, Quantity) and isinstance(right, Quantity):
-            if left.unit == right.unit:
-                return Quantity(value=left.value - right.value, unit=left.unit)
-            return None
+            return left.combined_with(right, -1)
 
         # Date/DateTime - Quantity (duration)
-        if isinstance(left, (FHIRDate, FHIRDateTime, date, datetime)) and isinstance(right, Quantity):
-            return self._add_duration(left, -int(right.value), right.unit)
+        if is_temporal(left) and isinstance(right, Quantity):
+            return add_duration(left, -right.value, right.unit)
 
         # Date/DateTime - Date/DateTime (calculate days between)
         if isinstance(left, (FHIRDate, FHIRDateTime, date, datetime)) and isinstance(
@@ -3614,149 +2830,20 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         if right == 0:
             return None
-        # Use int() which truncates toward zero (not floor which rounds toward -inf)
-        # -10 div 3 = -3 (truncate), not -4 (floor)
-        # A Quantity pair is handled above; every other pair divides as a plain number. Narrowing that
-        # away is not expressible here, so the checker still sees Quantity among the operand types.
-        return int(float(left) / float(right))  # pyright: ignore[reportArgumentType]
+        # A Quantity by a plain number is not a pair `div` is defined for
+        if isinstance(left, Quantity) or isinstance(right, Quantity):
+            return None
+        return truncated_quotient(left, right)
 
     def _modulo(self, left: Any, right: Any) -> Any:
-        """Modulo operation."""
+        """Return the remainder of a truncated division, which has the sign of the dividend."""
         if right == 0:
             return None
-        return left % right
+        if isinstance(left, Quantity):
+            return left % right
+        return left - right * truncated_quotient(left, right)
 
     # DateTime uncertainty helpers
-    def _check_datetime_uncertainty(self, left: Any, right: Any) -> bool:
-        """Check if datetime comparison involves uncertainty due to different precision.
-
-        Returns True if the comparison result would be uncertain (should return null).
-        Only returns True when the ranges could actually overlap.
-        """
-        from ..types import FHIRDate, FHIRDateTime, FHIRTime
-
-        # Check FHIRDateTime precision
-        if isinstance(left, FHIRDateTime) and isinstance(right, FHIRDateTime):
-            left_prec = self._datetime_precision_level(left)
-            right_prec = self._datetime_precision_level(right)
-            if left_prec != right_prec:
-                # Only uncertain if ranges overlap at the common precision level
-                return self._datetime_ranges_overlap(left, right, min(left_prec, right_prec))
-            return False
-
-        # Check FHIRDate precision
-        if isinstance(left, FHIRDate) and isinstance(right, FHIRDate):
-            left_prec = self._date_precision_level(left)
-            right_prec = self._date_precision_level(right)
-            if left_prec != right_prec:
-                return self._date_ranges_overlap(left, right, min(left_prec, right_prec))
-            return False
-
-        # Check FHIRTime precision
-        if isinstance(left, FHIRTime) and isinstance(right, FHIRTime):
-            left_prec = self._time_precision_level(left)
-            right_prec = self._time_precision_level(right)
-            if left_prec != right_prec:
-                return self._time_ranges_overlap(left, right, min(left_prec, right_prec))
-            return False
-
-        return False
-
-    def _datetime_ranges_overlap(self, left: Any, right: Any, common_prec: int) -> bool:
-        """Check if two datetime ranges overlap at the common precision level."""
-        # Compare at the common precision level
-        # If they differ at that level, ranges don't overlap
-        if common_prec >= 1 and left.year != right.year:  # year
-            return False
-        if common_prec >= 2:  # month
-            left_month = left.month if left.month is not None else 1
-            right_month = right.month if right.month is not None else 1
-            if left_month != right_month:
-                return False
-        if common_prec >= 3:  # day
-            left_day = left.day if left.day is not None else 1
-            right_day = right.day if right.day is not None else 1
-            if left_day != right_day:
-                return False
-        if common_prec >= 4:  # hour
-            left_hour = left.hour if left.hour is not None else 0
-            right_hour = right.hour if right.hour is not None else 0
-            if left_hour != right_hour:
-                return False
-        if common_prec >= 5:  # minute
-            left_min = left.minute if left.minute is not None else 0
-            right_min = right.minute if right.minute is not None else 0
-            if left_min != right_min:
-                return False
-        if common_prec >= 6:  # second
-            left_sec = left.second if left.second is not None else 0
-            right_sec = right.second if right.second is not None else 0
-            if left_sec != right_sec:
-                return False
-        # If we got here, ranges overlap at the common precision
-        return True
-
-    def _date_ranges_overlap(self, left: Any, right: Any, common_prec: int) -> bool:
-        """Check if two date ranges overlap at the common precision level."""
-        if common_prec >= 1 and left.year != right.year:  # year
-            return False
-        if common_prec >= 2:  # month
-            left_month = left.month if left.month is not None else 1
-            right_month = right.month if right.month is not None else 1
-            if left_month != right_month:
-                return False
-        return True
-
-    def _time_ranges_overlap(self, left: Any, right: Any, common_prec: int) -> bool:
-        """Check if two time ranges overlap at the common precision level."""
-        if common_prec >= 1 and left.hour != right.hour:  # hour
-            return False
-        if common_prec >= 2:  # minute
-            left_min = left.minute if left.minute is not None else 0
-            right_min = right.minute if right.minute is not None else 0
-            if left_min != right_min:
-                return False
-        if common_prec >= 3:  # second
-            left_sec = left.second if left.second is not None else 0
-            right_sec = right.second if right.second is not None else 0
-            if left_sec != right_sec:
-                return False
-        return True
-
-    def _datetime_precision_level(self, dt: Any) -> int:
-        """Get precision level of a FHIRDateTime (1=year, 2=month, ..., 7=millisecond)."""
-        if dt.millisecond is not None:
-            return 7
-        if dt.second is not None:
-            return 6
-        if dt.minute is not None:
-            return 5
-        if dt.hour is not None:
-            return 4
-        if dt.day is not None:
-            return 3
-        if dt.month is not None:
-            return 2
-        return 1
-
-    def _date_precision_level(self, d: Any) -> int:
-        """Get precision level of a FHIRDate (1=year, 2=month, 3=day)."""
-        if d.day is not None:
-            return 3
-        if d.month is not None:
-            return 2
-        return 1
-
-    def _time_precision_level(self, t: Any) -> int:
-        """Get precision level of a FHIRTime (1=hour, 2=minute, 3=second, 4=millisecond)."""
-        if t.millisecond is not None:
-            return 4
-        if t.second is not None:
-            return 3
-        if t.minute is not None:
-            return 2
-        return 1
-
     # Three-valued logic helpers
     def _three_valued_and(self, left: Any, right: Any) -> bool | None:
         """Three-valued AND logic."""
@@ -3798,8 +2885,8 @@ class CQLEvaluatorVisitor(cqlVisitor):
         return None
 
     # Equality helpers
-    def _equals(self, left: Any, right: Any) -> bool | None:
-        """Check equality with CQL semantics."""
+    def _equals(self, left: Any, right: Any, decimal_seconds: bool = True) -> bool | None:
+        """Check equality with CQL semantics, reading seconds as a decimal unless told otherwise."""
         if left is None or right is None:
             return None
 
@@ -3810,7 +2897,7 @@ class CQLEvaluatorVisitor(cqlVisitor):
             # Compare element by element, track null results
             has_null = False
             for left_item, right_item in zip(left, right, strict=True):
-                result = self._equals(left_item, right_item)
+                result = self._equals(left_item, right_item, decimal_seconds)
                 if result is False:
                     return False
                 if result is None:
@@ -3820,15 +2907,18 @@ class CQLEvaluatorVisitor(cqlVisitor):
 
         # Handle Quantity with unit conversion
         if isinstance(left, Quantity) and isinstance(right, Quantity):
-            # Use Quantity's comparison which handles unit conversion
-            try:
-                return left == right
-            except TypeError:
-                return None  # Incompatible units
+            compared = compare_points(left, right)
+            return None if compared is None else compared == 0
+
+        if is_temporal(left) and is_temporal(right):
+            if isinstance(left, FHIRTime | time) != isinstance(right, FHIRTime | time):
+                return False
+            compared = compare_points(left, right, decimal_seconds=decimal_seconds)
+            return None if compared is None else compared == 0
 
         # Handle Interval
         if isinstance(left, CQLInterval) and isinstance(right, CQLInterval):
-            return left == right
+            return left.same_as(right)
 
         # Handle Code
         if isinstance(left, CQLCode) and isinstance(right, CQLCode):
@@ -3866,16 +2956,14 @@ class CQLEvaluatorVisitor(cqlVisitor):
                 self._equivalent(left_item, right_item) for left_item, right_item in zip(left, right, strict=True)
             )
 
-        # Handle Quantity with unit conversion
-        if isinstance(left, Quantity) and isinstance(right, Quantity):
-            try:
-                return left == right
-            except TypeError:
-                return False  # Incompatible units are not equivalent
-
-        # Handle Interval
         if isinstance(left, CQLInterval) and isinstance(right, CQLInterval):
-            return left == right
+            return self._equivalent(left.start(), right.start()) and self._equivalent(left.end(), right.end())
+
+        if isinstance(left, str) and isinstance(right, str):
+            return " ".join(left.lower().split()) == " ".join(right.lower().split())
+
+        if isinstance(left, Quantity) or is_temporal(left):
+            return self._equals(left, right) is True
 
         # Handle Code
         if isinstance(left, CQLCode) and isinstance(right, CQLCode):
@@ -4057,147 +3145,19 @@ class CQLEvaluatorVisitor(cqlVisitor):
         delta = ref - birth
         return delta.days
 
-    def _date_diff(self, start: Any, end: Any, unit: str, is_duration: bool = False) -> int | None:
-        """Calculate difference between two dates in the given unit.
+    def _distance(
+        self, start: Any, end: Any, unit: str, count: Callable[[Any, Any, str], int]
+    ) -> int | CQLInterval[Any] | None:
+        """Return how many of a unit lie between two points, as `count` counts them.
 
-        Args:
-            start: Start date/datetime
-            end: End date/datetime
-            unit: Time unit (year, month, day, etc.)
-            is_duration: If True, use elapsed time calculation (for 'duration between').
-                        If False, use calendar boundary calculation (for 'difference in').
+        A point that does not state the unit gives the interval of the distances there can be.
         """
-        unit_lower = unit.lower()
-
-        # For year/month differences, account for whether anniversary has passed
-        if unit_lower in ("year", "years"):
-            start_year, start_month = self._get_year_month(start)
-            end_year, end_month = self._get_year_month(end)
-            if start_year is None or end_year is None:
-                return None
-
-            # If we have month information, check if anniversary has passed
-            if start_month is not None and end_month is not None:
-                start_day = self._get_day(start) or 1
-                end_day = self._get_day(end) or 1
-
-                years = end_year - start_year
-                # If the anniversary hasn't occurred yet, subtract 1
-                if (end_month, end_day) < (start_month, start_day):
-                    years -= 1
-                return years
-            else:
-                return end_year - start_year
-
-        if unit_lower in ("month", "months"):
-            start_year, start_month = self._get_year_month(start)
-            end_year, end_month = self._get_year_month(end)
-            if start_year is None or end_year is None:
-                return None
-            if start_month is None or end_month is None:
-                return None
-
-            months = (end_year - start_year) * 12 + (end_month - start_month)
-            # If the day of month hasn't passed yet, subtract 1
-            start_day_val = self._get_day(start)
-            end_day_val = self._get_day(end)
-            if start_day_val is not None and end_day_val is not None and end_day_val < start_day_val:
-                months -= 1
-            return months
-
-        if unit_lower in ("hour", "hours"):
-            start_dt = self._to_datetime_with_defaults(start)
-            end_dt = self._to_datetime_with_defaults(end)
-            if start_dt is None or end_dt is None:
-                return None
-            delta = end_dt - start_dt
-            return int(delta.total_seconds() // 3600)
-
-        if unit_lower in ("minute", "minutes"):
-            start_dt = self._to_datetime_with_defaults(start)
-            end_dt = self._to_datetime_with_defaults(end)
-            if start_dt is None or end_dt is None:
-                return None
-            delta = end_dt - start_dt
-            return int(delta.total_seconds() // 60)
-
-        if unit_lower in ("second", "seconds"):
-            start_dt = self._to_datetime_with_defaults(start)
-            end_dt = self._to_datetime_with_defaults(end)
-            if start_dt is None or end_dt is None:
-                return None
-            delta = end_dt - start_dt
-            return int(delta.total_seconds())
-
-        if unit_lower in ("millisecond", "milliseconds"):
-            start_dt = self._to_datetime_with_defaults(start)
-            end_dt = self._to_datetime_with_defaults(end)
-            if start_dt is None or end_dt is None:
-                return None
-            delta = end_dt - start_dt
-            return int(delta.total_seconds() * 1000)
-
-        # For week/day, need full precision
-        start_date = self._to_date(start)
-        end_date = self._to_date(end)
-        if start_date is None or end_date is None:
+        counted = duration_unit(unit.lower())
+        if counted is None or not is_temporal(start) or not is_temporal(end):
             return None
-
-        if unit_lower in ("week", "weeks"):
-            # For weeks, use full datetime to get accurate calculation
-            # Use local time for comparison per CQL semantics
-            start_dt = self._to_datetime_with_defaults(start, preserve_local=True)
-            end_dt = self._to_datetime_with_defaults(end, preserve_local=True)
-            if start_dt is not None and end_dt is not None:
-                delta = end_dt - start_dt
-                return int(delta.total_seconds() // (7 * 24 * 3600))
-            # Fallback to date-only calculation
-            delta = end_date - start_date
-            return delta.days // 7
-        elif unit_lower in ("day", "days"):
-            if is_duration:
-                # For "duration in days", count complete 24-hour periods elapsed
-                # When timezone info is present, normalize to UTC and use elapsed time
-                start_dt = self._to_datetime_with_defaults(start)
-                end_dt = self._to_datetime_with_defaults(end)
-                if start_dt is not None and end_dt is not None:
-                    delta = end_dt - start_dt
-                    # Use truncation toward zero (not floor division) for complete periods
-                    return int(delta.total_seconds() / 86400)
-                # Fallback to calendar days
-                delta = end_date - start_date
-                return delta.days
-            else:
-                # For "difference in days", count calendar day boundaries crossed
-                # This is the integer difference in day values, not elapsed time
-                # CQL spec: "difference in days between DateTime(2000, 10, 15) and DateTime(2000, 10, 25) is 10"
-                delta = end_date - start_date
-                return delta.days
-        return None
-
-    def _get_year(self, value: Any) -> int | None:
-        """Extract year from a date/datetime value."""
-        if isinstance(value, (FHIRDate, FHIRDateTime)):
-            return value.year
-        if isinstance(value, (date, datetime)):
-            return value.year
-        return None
-
-    def _get_year_month(self, value: Any) -> tuple[int | None, int | None]:
-        """Extract year and month from a date/datetime value."""
-        if isinstance(value, (FHIRDate, FHIRDateTime)):
-            return value.year, value.month
-        if isinstance(value, (date, datetime)):
-            return value.year, value.month
-        return None, None
-
-    def _get_day(self, value: Any) -> int | None:
-        """Extract day from a date/datetime value."""
-        if isinstance(value, (FHIRDate, FHIRDateTime)):
-            return value.day
-        if isinstance(value, (date, datetime)):
-            return value.day
-        return None
+        if self._has_precision_uncertainty(start, end, counted):
+            return self._date_diff_uncertain(start, end, counted)
+        return count(start, end, counted)
 
     def _has_precision_uncertainty(self, start: Any, end: Any, precision: str) -> bool:
         """Check if there's precision uncertainty for the given calculation.
@@ -4435,141 +3395,6 @@ class CQLEvaluatorVisitor(cqlVisitor):
             return sign * (hours * 60 + minutes)
         return None
 
-    def _add_duration(self, dt: Any, value: int, unit: str) -> Any:
-        """Add a duration to a date or datetime."""
-        unit_lower = unit.lower().rstrip("s")  # Remove trailing 's' for plural
-
-        if isinstance(dt, FHIRDate):
-            # Handle partial precision dates directly
-            if unit_lower == "year":
-                new_year = dt.year + value
-                # Validate year range (1-9999 per CQL spec)
-                if new_year < 1 or new_year > 9999:
-                    raise CQLError(f"DateTime arithmetic result year {new_year} out of range (1-9999)")
-                day = dt.day
-                # Handle leap year: Feb 29 -> Feb 28 if target year is not a leap year
-                if dt.month == 2 and dt.day == 29:
-                    import calendar
-
-                    if not calendar.isleap(new_year):
-                        day = 28
-                return FHIRDate(year=new_year, month=dt.month, day=day)
-            elif unit_lower == "month":
-                if dt.month is not None:
-                    month = dt.month + value
-                    year = dt.year + (month - 1) // 12
-                    month = ((month - 1) % 12) + 1
-                    # Validate year range (1-9999 per CQL spec)
-                    if year < 1 or year > 9999:
-                        raise CQLError(f"DateTime arithmetic result year {year} out of range (1-9999)")
-                    # Handle day overflow
-                    day = dt.day
-                    if day is not None:
-                        import calendar
-
-                        max_day = calendar.monthrange(year, month)[1]
-                        day = min(day, max_day)
-                    return FHIRDate(year=year, month=month, day=day)
-                else:
-                    return None  # Can't add months to year-only date
-            # For week/day, need full precision
-            d = dt.to_date()
-            if d is None:
-                return None
-            result = self._add_to_date(d, value, unit_lower)
-            if result:
-                return FHIRDate(year=result.year, month=result.month, day=result.day)
-            return None
-
-        if isinstance(dt, FHIRDateTime):
-            # Handle partial precision datetimes
-            # Preserve the original precision level
-            has_month = dt.month is not None
-            has_day = dt.day is not None
-            has_hour = dt.hour is not None
-            has_minute = dt.minute is not None
-            has_second = dt.second is not None
-            has_ms = dt.millisecond is not None
-
-            if unit_lower == "year":
-                new_year = dt.year + value
-                # Validate year range (1-9999 per CQL spec)
-                if new_year < 1 or new_year > 9999:
-                    raise CQLError(f"DateTime arithmetic result year {new_year} out of range (1-9999)")
-                day = dt.day
-                # Handle leap year: Feb 29 -> Feb 28 if target year is not a leap year
-                if dt.month == 2 and dt.day == 29:
-                    import calendar
-
-                    if not calendar.isleap(new_year):
-                        day = 28
-                return FHIRDateTime(
-                    year=new_year,
-                    month=dt.month,
-                    day=day,
-                    hour=dt.hour,
-                    minute=dt.minute,
-                    second=dt.second,
-                    millisecond=dt.millisecond,
-                    tz_offset=dt.tz_offset,
-                )
-            elif unit_lower == "month":
-                # Use month=1 as default for year-only dates
-                month = (dt.month or 1) + value
-                year = dt.year + (month - 1) // 12
-                month = ((month - 1) % 12) + 1
-                # Validate year range (1-9999 per CQL spec)
-                if year < 1 or year > 9999:
-                    raise CQLError(f"DateTime arithmetic result year {year} out of range (1-9999)")
-                day = dt.day
-                if day is not None:
-                    import calendar
-
-                    max_day = calendar.monthrange(year, month)[1]
-                    day = min(day, max_day)
-                return FHIRDateTime(
-                    year=year,
-                    month=month if has_month else None,
-                    day=day,
-                    hour=dt.hour,
-                    minute=dt.minute,
-                    second=dt.second,
-                    millisecond=dt.millisecond,
-                    tz_offset=dt.tz_offset,
-                )
-            # For week/day/hour/minute/second, use defaults for missing precision
-            # and preserve the original precision level in the result
-            temp_dt = datetime(
-                dt.year,
-                dt.month or 1,
-                dt.day or 1,
-                dt.hour or 0,
-                dt.minute or 0,
-                dt.second or 0,
-                (dt.millisecond or 0) * 1000,
-            )
-            result = self._add_to_datetime(temp_dt, value, unit_lower)
-            if result:
-                return FHIRDateTime(
-                    year=result.year,
-                    month=result.month if has_month else None,
-                    day=result.day if has_day else None,
-                    hour=result.hour if has_hour else None,
-                    minute=result.minute if has_minute else None,
-                    second=result.second if has_second else None,
-                    millisecond=(result.microsecond // 1000) if has_ms else None,
-                    tz_offset=dt.tz_offset,
-                )
-            return None
-
-        if isinstance(dt, date) and not isinstance(dt, datetime):
-            return self._add_to_date(dt, value, unit_lower)
-
-        if isinstance(dt, datetime):
-            return self._add_to_datetime(dt, value, unit_lower)
-
-        return None
-
     def _add_to_date(self, d: date, value: int, unit: str) -> date | None:
         """Add duration to a date."""
         if unit == "year":
@@ -4604,35 +3429,6 @@ class CQLEvaluatorVisitor(cqlVisitor):
             return result
         elif unit == "day":
             result = d + timedelta(days=value)
-            if result.year < 1 or result.year > 9999:
-                raise CQLError(f"DateTime arithmetic result year {result.year} out of range (1-9999)")
-            return result
-        return None
-
-    def _add_to_datetime(self, dt: datetime, value: int, unit: str) -> datetime | None:
-        """Add duration to a datetime."""
-        if unit in ("year", "month", "week", "day"):
-            result_date = self._add_to_date(dt.date(), value, unit)
-            if result_date:
-                return datetime.combine(result_date, dt.time())
-            return None
-        elif unit == "hour":
-            result = dt + timedelta(hours=value)
-            if result.year < 1 or result.year > 9999:
-                raise CQLError(f"DateTime arithmetic result year {result.year} out of range (1-9999)")
-            return result
-        elif unit == "minute":
-            result = dt + timedelta(minutes=value)
-            if result.year < 1 or result.year > 9999:
-                raise CQLError(f"DateTime arithmetic result year {result.year} out of range (1-9999)")
-            return result
-        elif unit == "second":
-            result = dt + timedelta(seconds=value)
-            if result.year < 1 or result.year > 9999:
-                raise CQLError(f"DateTime arithmetic result year {result.year} out of range (1-9999)")
-            return result
-        elif unit == "millisecond":
-            result = dt + timedelta(milliseconds=value)
             if result.year < 1 or result.year > 9999:
                 raise CQLError(f"DateTime arithmetic result year {result.year} out of range (1-9999)")
             return result
@@ -4694,186 +3490,16 @@ class CQLEvaluatorVisitor(cqlVisitor):
         value = self.visit(expr)
 
         if isinstance(value, CQLInterval):
-            # point from requires a unit interval (low == high)
-            if (
-                value.low is not None
-                and value.high is not None
-                and value.low == value.high
-                and value.low_closed
-                and value.high_closed
-            ):
-                return value.low
-            raise CQLError("point from requires a unit interval (low = high, both closed)")
+            return _point_from(value)
         return None
 
     def visitSuccessorExpressionTerm(self, ctx: cqlParser.SuccessorExpressionTermContext) -> Any:
         """Visit successor expression (successor of X)."""
-        expr = ctx.expressionTerm()
-        value = self.visit(expr)
-
-        if value is None:
-            return None
-
-        # Integer successor
-        if isinstance(value, int):
-            return value + 1
-
-        # Decimal successor - CQL uses 8 decimal places precision
-        if isinstance(value, Decimal):
-            increment = Decimal("0.00000001")
-            return value + increment
-
-        # Date successor (next day)
-        if isinstance(value, (date, FHIRDate)):
-            d = self._to_date(value)
-            if d:
-                next_day = d + timedelta(days=1)
-                return FHIRDate(year=next_day.year, month=next_day.month, day=next_day.day)
-
-        # DateTime successor - precision-aware
-        if isinstance(value, (datetime, FHIRDateTime)):
-            # For FHIRDateTime, respect precision
-            if isinstance(value, FHIRDateTime):
-                if value.hour is None:
-                    # Date precision - add 1 day
-                    d = self._to_date(value)
-                    if d:
-                        next_day = d + timedelta(days=1)
-                        return FHIRDateTime(year=next_day.year, month=next_day.month, day=next_day.day)
-                else:
-                    # Time precision - add 1 millisecond
-                    dt = self._to_datetime(value)
-                    if dt:
-                        next_ms = dt + timedelta(milliseconds=1)
-                        return FHIRDateTime(
-                            year=next_ms.year,
-                            month=next_ms.month,
-                            day=next_ms.day,
-                            hour=next_ms.hour,
-                            minute=next_ms.minute,
-                            second=next_ms.second,
-                            millisecond=next_ms.microsecond // 1000,
-                        )
-            else:
-                # Python datetime - add 1 millisecond
-                dt = self._to_datetime(value)
-                if dt:
-                    next_ms = dt + timedelta(milliseconds=1)
-                    return FHIRDateTime(
-                        year=next_ms.year,
-                        month=next_ms.month,
-                        day=next_ms.day,
-                        hour=next_ms.hour,
-                        minute=next_ms.minute,
-                        second=next_ms.second,
-                        millisecond=next_ms.microsecond // 1000,
-                    )
-
-        # Time successor
-        if isinstance(value, (time, FHIRTime)):
-            t = self._to_time(value)
-            if t:
-                # Add 1 millisecond
-                total_ms = (t.hour * 3600 + t.minute * 60 + t.second) * 1000 + t.microsecond // 1000 + 1
-                if total_ms >= 24 * 3600 * 1000:
-                    # Overflow - no valid successor for maximum time
-                    raise CQLError("successor of maximum time value would overflow")
-                h = (total_ms // 3600000) % 24
-                m = (total_ms // 60000) % 60
-                s = (total_ms // 1000) % 60
-                ms = total_ms % 1000
-                return FHIRTime(hour=h, minute=m, second=s, millisecond=ms)
-
-        # Quantity successor - CQL uses 8 decimal places precision
-        if isinstance(value, Quantity):
-            increment = Decimal("0.00000001")
-            return Quantity(value=value.value + increment, unit=value.unit)
-
-        return None
+        return successor(self.visit(ctx.expressionTerm()))
 
     def visitPredecessorExpressionTerm(self, ctx: cqlParser.PredecessorExpressionTermContext) -> Any:
         """Visit predecessor expression (predecessor of X)."""
-        expr = ctx.expressionTerm()
-        value = self.visit(expr)
-
-        if value is None:
-            return None
-
-        # Integer predecessor
-        if isinstance(value, int):
-            return value - 1
-
-        # Decimal predecessor - CQL uses 8 decimal places precision
-        if isinstance(value, Decimal):
-            decrement = Decimal("0.00000001")
-            return value - decrement
-
-        # Date predecessor (previous day)
-        if isinstance(value, (date, FHIRDate)):
-            d = self._to_date(value)
-            if d:
-                prev_day = d - timedelta(days=1)
-                return FHIRDate(year=prev_day.year, month=prev_day.month, day=prev_day.day)
-
-        # DateTime predecessor - precision-aware
-        if isinstance(value, (datetime, FHIRDateTime)):
-            # For FHIRDateTime, respect precision
-            if isinstance(value, FHIRDateTime):
-                if value.hour is None:
-                    # Date precision - subtract 1 day
-                    d = self._to_date(value)
-                    if d:
-                        prev_day = d - timedelta(days=1)
-                        return FHIRDateTime(year=prev_day.year, month=prev_day.month, day=prev_day.day)
-                else:
-                    # Time precision - subtract 1 millisecond
-                    dt = self._to_datetime(value)
-                    if dt:
-                        prev_ms = dt - timedelta(milliseconds=1)
-                        return FHIRDateTime(
-                            year=prev_ms.year,
-                            month=prev_ms.month,
-                            day=prev_ms.day,
-                            hour=prev_ms.hour,
-                            minute=prev_ms.minute,
-                            second=prev_ms.second,
-                            millisecond=prev_ms.microsecond // 1000,
-                        )
-            else:
-                # Python datetime - subtract 1 millisecond
-                dt = self._to_datetime(value)
-                if dt:
-                    prev_ms = dt - timedelta(milliseconds=1)
-                    return FHIRDateTime(
-                        year=prev_ms.year,
-                        month=prev_ms.month,
-                        day=prev_ms.day,
-                        hour=prev_ms.hour,
-                        minute=prev_ms.minute,
-                        second=prev_ms.second,
-                        millisecond=prev_ms.microsecond // 1000,
-                    )
-
-        # Time predecessor
-        if isinstance(value, (time, FHIRTime)):
-            t = self._to_time(value)
-            if t:
-                total_ms = (t.hour * 3600 + t.minute * 60 + t.second) * 1000 + t.microsecond // 1000 - 1
-                if total_ms < 0:
-                    # Underflow - no valid predecessor for minimum time
-                    raise CQLError("predecessor of minimum time value would underflow")
-                h = (total_ms // 3600000) % 24
-                m = (total_ms // 60000) % 60
-                s = (total_ms // 1000) % 60
-                ms = total_ms % 1000
-                return FHIRTime(hour=h, minute=m, second=s, millisecond=ms)
-
-        # Quantity predecessor - CQL uses 8 decimal places precision
-        if isinstance(value, Quantity):
-            decrement = Decimal("0.00000001")
-            return Quantity(value=value.value - decrement, unit=value.unit)
-
-        return None
+        return predecessor(self.visit(ctx.expressionTerm()))
 
     def visitConversionExpressionTerm(self, ctx: cqlParser.ConversionExpressionTermContext) -> Any:
         """Visit conversion expression (convert X to Y)."""
@@ -5026,10 +3652,8 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if not isinstance(interval, CQLInterval):
             return None
 
-        if interval.low is None or interval.high is None:
-            return None
-
-        return self._calculate_duration(interval.low, interval.high, precision)
+        start, end = interval.start(), interval.end()
+        return None if start is None or end is None else self._distance(start, end, precision, units_between)
 
     def visitDifferenceExpressionTerm(self, ctx: cqlParser.DifferenceExpressionTermContext) -> Any:
         """Visit difference expression (difference in X of Interval)."""
@@ -5041,77 +3665,8 @@ class CQLEvaluatorVisitor(cqlVisitor):
         if not isinstance(interval, CQLInterval):
             return None
 
-        if interval.low is None or interval.high is None:
-            return None
-
-        # Difference uses calendar-based calculation (same as duration for most cases)
-        return self._calculate_duration(interval.low, interval.high, precision)
-
-    def _calculate_duration(self, low: Any, high: Any, precision: str) -> int | None:
-        """Calculate duration between two values at given precision."""
-        # Handle dates
-        if isinstance(low, (date, FHIRDate)) and isinstance(high, (date, FHIRDate)):
-            d1 = self._to_date(low)
-            d2 = self._to_date(high)
-            if d1 is None or d2 is None:
-                return None
-
-            if precision in ("years", "year"):
-                return d2.year - d1.year - (1 if (d2.month, d2.day) < (d1.month, d1.day) else 0)
-            elif precision in ("months", "month"):
-                return (d2.year - d1.year) * 12 + d2.month - d1.month - (1 if d2.day < d1.day else 0)
-            elif precision in ("weeks", "week"):
-                return (d2 - d1).days // 7
-            elif precision in ("days", "day"):
-                return (d2 - d1).days
-
-        # Handle datetimes
-        if isinstance(low, (datetime, FHIRDateTime)) and isinstance(high, (datetime, FHIRDateTime)):
-            dt1 = self._to_datetime(low)
-            dt2 = self._to_datetime(high)
-            if dt1 is None or dt2 is None:
-                return None
-
-            delta = dt2 - dt1
-
-            if precision in ("years", "year"):
-                return dt2.year - dt1.year - (1 if (dt2.month, dt2.day) < (dt1.month, dt1.day) else 0)
-            elif precision in ("months", "month"):
-                return (dt2.year - dt1.year) * 12 + dt2.month - dt1.month - (1 if dt2.day < dt1.day else 0)
-            elif precision in ("weeks", "week"):
-                return delta.days // 7
-            elif precision in ("days", "day"):
-                return delta.days
-            elif precision in ("hours", "hour"):
-                return int(delta.total_seconds() // 3600)
-            elif precision in ("minutes", "minute"):
-                return int(delta.total_seconds() // 60)
-            elif precision in ("seconds", "second"):
-                return int(delta.total_seconds())
-            elif precision in ("milliseconds", "millisecond"):
-                return int(delta.total_seconds() * 1000)
-
-        # Handle times
-        if isinstance(low, (time, FHIRTime)) and isinstance(high, (time, FHIRTime)):
-            t1 = self._to_time(low)
-            t2 = self._to_time(high)
-            if t1 is None or t2 is None:
-                return None
-
-            secs1 = t1.hour * 3600 + t1.minute * 60 + t1.second + t1.microsecond / 1_000_000
-            secs2 = t2.hour * 3600 + t2.minute * 60 + t2.second + t2.microsecond / 1_000_000
-            delta_secs = secs2 - secs1
-
-            if precision in ("hours", "hour"):
-                return int(delta_secs // 3600)
-            elif precision in ("minutes", "minute"):
-                return int(delta_secs // 60)
-            elif precision in ("seconds", "second"):
-                return int(delta_secs)
-            elif precision in ("milliseconds", "millisecond"):
-                return int(delta_secs * 1000)
-
-        return None
+        start, end = interval.start(), interval.end()
+        return None if start is None or end is None else self._distance(start, end, precision, boundaries_crossed)
 
     def visitTypeExtentExpressionTerm(self, ctx: cqlParser.TypeExtentExpressionTermContext) -> Any:
         """Visit type extent expression (minimum/maximum Type)."""

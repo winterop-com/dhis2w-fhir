@@ -29,6 +29,25 @@ class FHIRPathType(Enum):
     NULL = "Null"
 
 
+#: The calendar durations under one name each. What is a fixed length of time is named by its UCUM code.
+_CALENDAR_UNITS: dict[str, str] = {
+    "years": "year",
+    "months": "month",
+    "week": "wk",
+    "weeks": "wk",
+    "day": "d",
+    "days": "d",
+    "hour": "h",
+    "hours": "h",
+    "minute": "min",
+    "minutes": "min",
+    "second": "s",
+    "seconds": "s",
+    "millisecond": "ms",
+    "milliseconds": "ms",
+}
+
+
 class Quantity(BaseModel):
     """FHIRPath Quantity type with value and unit."""
 
@@ -39,24 +58,46 @@ class Quantity(BaseModel):
     # Original unit name for calendar durations (e.g., "week" instead of "wk")
     original_unit: str | None = None
 
-    def _convert_for_comparison(self, other: "Quantity") -> tuple[Decimal, Decimal] | None:
-        """Try to convert both quantities to comparable units."""
-        if self.unit == other.unit:
-            return (self.value, other.value)
-        # Try unit conversion
-        try:
-            from dhis2w_fhir_engine.evaluation.units import convert_quantity
+    def comparable_with(self, other: "Quantity") -> tuple[Decimal, Decimal] | None:
+        """Return both magnitudes in this quantity's unit, or None when the two measure different things.
 
-            converted = convert_quantity(other.value, other.unit, self.unit)
-            if converted is not None:
-                return (self.value, Decimal(str(converted)))
-        except (ImportError, ValueError):
-            pass
-        return None
+        A week, a day and everything shorter is the same length under its calendar name and its UCUM code.
+        A calendar month or year is not a UCUM `mo` or `a`, and compares only with its own kind.
+        """
+        unit, other_unit = _CALENDAR_UNITS.get(self.unit, self.unit), _CALENDAR_UNITS.get(other.unit, other.unit)
+        if unit == other_unit:
+            return (self.value, other.value)
+        if (unit, other_unit) == ("year", "month"):
+            return (self.value * 12, other.value)
+        if (unit, other_unit) == ("month", "year"):
+            return (self.value, other.value * 12)
+        if "month" in (unit, other_unit) or "year" in (unit, other_unit):
+            return None
+        from dhis2w_fhir_engine.evaluation.units import convert_quantity
+
+        try:
+            converted = convert_quantity(other.value, other_unit, unit)
+        except ValueError:
+            return None
+        return None if converted is None else (self.value, Decimal(str(converted)))
+
+    def combined_with(self, other: "Quantity", sign: int = 1) -> "Quantity | None":
+        """Add another quantity, or with a `sign` of -1 take it away, in the finer unit of the two.
+
+        None when they measure different things.
+        """
+        magnitudes = self.comparable_with(other)
+        if magnitudes is None:
+            return None
+        if self.unit != other.unit and other.value and abs(magnitudes[1]) < abs(other.value):
+            turned = other.comparable_with(self)
+            if turned is not None:
+                return Quantity(value=turned[1] + sign * turned[0], unit=other.unit)
+        return Quantity(value=magnitudes[0] + sign * magnitudes[1], unit=self.unit)
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Quantity):
-            result = self._convert_for_comparison(other)
+            result = self.comparable_with(other)
             if result:
                 return result[0] == result[1]
             return False
@@ -65,7 +106,7 @@ class Quantity(BaseModel):
     def __lt__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
-        result = self._convert_for_comparison(other)
+        result = self.comparable_with(other)
         if result:
             return result[0] < result[1]
         raise TypeError(f"Cannot compare quantities with incompatible units: {self.unit} and {other.unit}")
@@ -73,7 +114,7 @@ class Quantity(BaseModel):
     def __le__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
-        result = self._convert_for_comparison(other)
+        result = self.comparable_with(other)
         if result:
             return result[0] <= result[1]
         raise TypeError(f"Cannot compare quantities with incompatible units: {self.unit} and {other.unit}")
@@ -81,7 +122,7 @@ class Quantity(BaseModel):
     def __gt__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
-        result = self._convert_for_comparison(other)
+        result = self.comparable_with(other)
         if result:
             return result[0] > result[1]
         raise TypeError(f"Cannot compare quantities with incompatible units: {self.unit} and {other.unit}")
@@ -89,7 +130,7 @@ class Quantity(BaseModel):
     def __ge__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
-        result = self._convert_for_comparison(other)
+        result = self.comparable_with(other)
         if result:
             return result[0] >= result[1]
         raise TypeError(f"Cannot compare quantities with incompatible units: {self.unit} and {other.unit}")

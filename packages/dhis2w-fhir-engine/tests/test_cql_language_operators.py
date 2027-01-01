@@ -112,14 +112,16 @@ class TestQuantityArithmetic:
     def test_add_same_unit(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("5 'mg' + 3 'mg'") == Quantity(value=Decimal("8"), unit="mg")
 
-    def test_add_mismatched_units_is_null(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("5 'mg' + 3 'g'") is None
+    def test_add_converts_to_the_finer_unit(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("5 'mg' + 3 'g'") == Quantity(value=Decimal(3005), unit="mg")
+        assert evaluator.evaluate_expression("5 'mg' + 3 's'") is None
 
     def test_subtract_same_unit(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("5 'mg' - 3 'mg'") == Quantity(value=Decimal("2"), unit="mg")
 
-    def test_subtract_mismatched_units_is_null(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("5 'mg' - 3 'g'") is None
+    def test_subtract_converts_to_the_finer_unit(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("3 'g' - 5 'mg'") == Quantity(value=Decimal(2995), unit="mg")
+        assert evaluator.evaluate_expression("3 'g' - 5 's'") is None
 
     def test_multiply_quantity_by_number(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("5 'mg' * 2") == Quantity(value=Decimal("10"), unit="mg")
@@ -226,8 +228,9 @@ class TestDateArithmetic:
     def test_datetime_plus_duration(self, evaluator: CQLEvaluator, expression: str, expected: Any) -> None:
         assert evaluator.evaluate_expression(expression) == expected
 
-    def test_month_on_year_only_date_is_null(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("@2020 + 1 month") is None
+    def test_a_month_on_a_year_only_date_is_counted_from_its_beginning(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("@2020 + 1 month") == FHIRDate(year=2020)
+        assert evaluator.evaluate_expression("@2020 + 13 months") == FHIRDate(year=2021)
 
     def test_time_plus_duration(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("@T10:00:00 + 1 hour") == FHIRTime(hour=11, minute=0, second=0)
@@ -296,8 +299,8 @@ class TestIntervalBuiltins:
     def test_accessor_on_non_interval_is_null(self, evaluator: CQLEvaluator, expression: str) -> None:
         assert evaluator.evaluate_expression(expression) is None
 
-    def test_size_of_open_interval_drops_the_closed_bonus(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("Size(Interval(1, 10))") == 9
+    def test_size_of_an_open_interval_counts_the_points_between_its_bounds(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("Size(Interval(1, 10))") == 8
 
     def test_point_from_function_on_unit_interval(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("PointFrom(Interval[3, 3])") == 3
@@ -428,7 +431,7 @@ SUCCESSOR_CASES: list[tuple[str, Any]] = [
     ("successor of @2020-01-31", FHIRDate(year=2020, month=2, day=1)),
     (
         "successor of @2020-01-01T10:00:00",
-        FHIRDateTime(year=2020, month=1, day=1, hour=10, minute=0, second=0, millisecond=1),
+        FHIRDateTime(year=2020, month=1, day=1, hour=10, minute=0, second=1),
     ),
     ("successor of @2020-01-01T", FHIRDateTime(year=2020, month=1, day=2)),
     ("successor of @T10:00:00.000", FHIRTime(hour=10, minute=0, second=0, millisecond=1)),
@@ -967,7 +970,7 @@ QUANTITY_OFFSET_TIMING_CASES: list[tuple[str, bool]] = [
     ("Interval[@2020-01-02, @2020-01-05] starts 1 day or less on or after day of @2020-01-01", True),
     ("Interval[@2020-01-02, @2020-01-05] starts 1 day or more on or after day of @2020-01-01", True),
     ("Interval[@2020-01-02, @2020-01-05] ends 1 day or less on or before day of @2020-01-06", True),
-    ("Interval[@2020-01-02, @2020-01-05] starts before day of @2020-01-05", False),
+    ("Interval[@2020-01-02, @2020-01-05] starts before day of @2020-01-05", True),
 ]
 
 

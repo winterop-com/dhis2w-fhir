@@ -189,7 +189,7 @@ def _equals_single(left: Any, right: Any) -> bool | None:
 
     # Special handling for Quantity - incompatible units return None (incomparable)
     if isinstance(left, Quantity) and isinstance(right, Quantity):
-        result = left._convert_for_comparison(right)
+        result = left.comparable_with(right)
         if result is None:
             return None  # Incomparable units
         return result[0] == result[1]
@@ -781,5 +781,5 @@ def fn_comparable(ctx: EvaluationContext, collection: list[Any], other: Any) -> 
         return []
 
     # Check if the quantities can be converted for comparison
-    result = left._convert_for_comparison(other)
+    result = left.comparable_with(other)
     return [result is not None]

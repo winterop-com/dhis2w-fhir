@@ -13,7 +13,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from dhis2w_fhir_engine.evaluation.exceptions import CQLError
+
 from ..types import FHIRDate, FHIRDateTime, Quantity
+from .points import Edge, compare_points, predecessor, successor, type_limit
 
 
 class CQLCode(BaseModel):
@@ -88,16 +91,52 @@ class CQLConcept(BaseModel):
         return f"Concept {{ {codes_str} }}"
 
 
+def all_of(*answers: bool | None) -> bool | None:
+    """Return the three-valued `and` of several answers: false beats unknown, and unknown beats true."""
+    if any(answer is False for answer in answers):
+        return False
+    return None if any(answer is None for answer in answers) else True
+
+
+def any_of(*answers: bool | None) -> bool | None:
+    """Return the three-valued `or` of several answers: true beats unknown, and unknown beats false."""
+    if any(answer is True for answer in answers):
+        return True
+    return None if any(answer is None for answer in answers) else False
+
+
+def _before(left: Any, right: Any, precision: str | None = None) -> bool | None:
+    """Report whether one point is before another."""
+    compared = compare_points(left, right, precision)
+    return None if compared is None else compared < 0
+
+
+def _at_or_before(left: Any, right: Any, precision: str | None = None) -> bool | None:
+    """Report whether one point is before another or the same."""
+    compared = compare_points(left, right, precision)
+    return None if compared is None else compared <= 0
+
+
+def _same(left: Any, right: Any, precision: str | None = None) -> bool | None:
+    """Report whether two points are the same."""
+    compared = compare_points(left, right, precision)
+    return None if compared is None else compared == 0
+
+
 class CQLInterval[T](BaseModel):
     """CQL Interval type representing a range of values.
 
     An Interval consists of:
-    - low: The lower bound (or None for unbounded)
-    - high: The upper bound (or None for unbounded)
+    - low: The lower bound
+    - high: The upper bound
     - low_closed: Whether the low bound is included (default True)
     - high_closed: Whether the high bound is included (default True)
 
-    Supports intervals of Integer, Decimal, Date, DateTime, Time, and Quantity.
+    A null bound is two different statements. Closed, it runs to the end of the type: `Interval[1, null]`
+    holds every Integer from 1. Open, it is a bound nobody knows: whether `Interval[1, null)` holds 5 is null.
+
+    The relations answer true, false, or None for what the bounds do not decide, and take the precision a
+    temporal comparison stops at. Supports intervals of Integer, Decimal, Date, DateTime, Time, and Quantity.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -107,388 +146,209 @@ class CQLInterval[T](BaseModel):
     low_closed: bool = True
     high_closed: bool = True
 
-    def __contains__(self, value: Any) -> bool:
-        """Check if value is in the interval (contains operator)."""
-        if value is None:
-            return False
-
-        # Check low bound
-        if self.low is not None:
-            if self.low_closed:
-                if value < self.low:
-                    return False
-            else:
-                if value <= self.low:
-                    return False
-
-        # Check high bound
-        if self.high is not None:
-            if self.high_closed:
-                if value > self.high:
-                    return False
-            else:
-                if value >= self.high:
-                    return False
-
-        return True
-
-    def contains(self, value: Any) -> bool:
-        """CQL contains operator."""
-        return value in self
-
-    def properly_contains(self, value: Any) -> bool:
-        """CQL properly contains operator - value is strictly inside (not on boundary).
-
-        Per CQL spec: A properly contains B means A contains B and B is not at
-        either boundary of A.
-        """
-        if not self.contains(value):
-            return False
-        # A value sitting on either boundary is contained but not properly contained
-        on_low_boundary = self.low is not None and value == self.low
-        on_high_boundary = self.high is not None and value == self.high
-        return not (on_low_boundary or on_high_boundary)
-
-    def includes(self, other: "CQLInterval[Any]") -> bool:
-        """CQL includes operator - this interval includes other interval."""
-        # A bound outside this interval is still included when it sits exactly on our boundary
-        if other.low is not None and other.low not in self and self.low is not None:
-            if other.low < self.low:
-                return False
-            if other.low == self.low and not self.low_closed and other.low_closed:
-                return False
-
-        if other.high is not None and other.high not in self and self.high is not None:
-            if other.high > self.high:
-                return False
-            if other.high == self.high and not self.high_closed and other.high_closed:
-                return False
-
-        return True
-
-    def overlaps(self, other: "CQLInterval[Any]") -> bool:
-        """CQL overlaps operator - intervals have common points."""
-        # Two intervals overlap if they share at least one point
-        if self.high is not None and other.low is not None:
-            if self.high < other.low:
-                return False
-            if self.high == other.low and not (self.high_closed and other.low_closed):
-                return False
-
-        if other.high is not None and self.low is not None:
-            if other.high < self.low:
-                return False
-            if other.high == self.low and not (other.high_closed and self.low_closed):
-                return False
-
-        return True
-
-    def meets(self, other: "CQLInterval[Any]") -> bool:
-        """CQL meets operator - this interval ends where other begins."""
-        if self.high is None or other.low is None:
-            return False
-        return self.high == other.low and self.high_closed != other.low_closed
-
-    def meets_before(self, other: "CQLInterval[Any]") -> bool:
-        """CQL meets before - this ends exactly where other starts."""
-        return self.meets(other)
-
-    def meets_after(self, other: "CQLInterval[Any]") -> bool:
-        """CQL meets after - this starts exactly where other ends."""
-        return other.meets(self)
-
-    def starts(self, other: "CQLInterval[Any]") -> bool:
-        """CQL starts - this interval starts at the same point as other.
-
-        Returns True if:
-        - Both intervals have the same low bound value
-        - Both intervals have the same low_closed status
-        - This interval ends at or before other ends
-        """
-        if self.low is None and other.low is None:
-            pass  # Both unbounded low is a match
-        elif self.low is None or other.low is None or self.low != other.low or self.low_closed != other.low_closed:
-            return False
-
-        # This interval must end at or before the other
-        if self.high is None:
-            return other.high is None
-        if other.high is None:
-            return True  # This ends, other doesn't
-        if self.high < other.high:
-            return True
-        if self.high == other.high:
-            # Must have same or more restrictive high bound
-            return self.high_closed == other.high_closed or not self.high_closed
-        return False
-
-    def ends(self, other: "CQLInterval[Any]") -> bool:
-        """CQL ends - this interval ends at the same point as other.
-
-        Returns True if:
-        - Both intervals have the same high bound value
-        - Both intervals have the same high_closed status
-        - This interval starts at or after other starts
-        """
-        if self.high is None and other.high is None:
-            pass  # Both unbounded high is a match
-        elif (
-            self.high is None or other.high is None or self.high != other.high or self.high_closed != other.high_closed
-        ):
-            return False
-
-        # This interval must start at or after the other
+    def first_point(self) -> Any:
+        """Return the first point in the interval: a value, the `Edge` it runs to, or None when unknown."""
         if self.low is None:
-            return other.low is None
-        if other.low is None:
-            return True  # Other starts unbounded, this starts bounded
-        if self.low > other.low:
-            return True
-        if self.low == other.low:
-            # Must have same or more restrictive low bound
-            return self.low_closed == other.low_closed or not self.low_closed
-        return False
+            return Edge.BEGINNING if self.low_closed else None
+        return self.low if self.low_closed else successor(self.low)
 
-    def overlaps_before(self, other: "CQLInterval[Any]") -> bool:
-        """CQL overlaps before - this interval overlaps other and starts before.
-
-        Returns True if this interval:
-        - Starts before other starts
-        - Overlaps with other
-        - Ends within or before other ends
-        """
-        if not self.overlaps(other):
-            return False
-
-        # This must start before other
-        if self.low is None and other.low is not None:
-            # Unbounded start is before any bounded start
-            pass
-        elif self.low is None and other.low is None:
-            return False  # Both unbounded, doesn't start "before"
-        elif self.low is not None and other.low is None:
-            return False  # Other is unbounded, can't start before
-        elif self.low is not None and other.low is not None:
-            if self.low > other.low:
-                return False
-            # Only starts before if this is closed and other is open
-            if self.low == other.low and not (self.low_closed and not other.low_closed):
-                return False
-
-        # This must end within or at other (not after)
+    def last_point(self) -> Any:
+        """Return the last point in the interval: a value, the `Edge` it runs to, or None when unknown."""
         if self.high is None:
-            return False  # This extends beyond other
-        if other.high is None:
-            return True  # Other is unbounded, this ends within
-        return not (self.high > other.high)
-
-    def overlaps_after(self, other: "CQLInterval[Any]") -> bool:
-        """CQL overlaps after - this interval overlaps other and starts after.
-
-        Returns True if this interval:
-        - Starts within or after other starts
-        - Overlaps with other
-        - Ends after other ends
-        """
-        if not self.overlaps(other):
-            return False
-
-        # This must start within other (not before)
-        if self.low is None:
-            return False  # Unbounded start can't be "after"
-        if other.low is None:
-            pass  # Other unbounded, this starts after
-        elif self.low < other.low:
-            return False
-
-        # This must end after other
-        if other.high is None:
-            return False  # Other is unbounded, can't end after
-        if self.high is None:
-            return True  # This is unbounded, ends after
-        if self.high < other.high:
-            return False
-        # Only ends after if this is closed and other is open
-        return not (self.high == other.high and not (self.high_closed and not other.high_closed))
-
-    def union(self, other: "CQLInterval[Any]") -> "CQLInterval[Any] | None":
-        """Return the union of two intervals if they overlap or meet.
-
-        Returns None if either interval has null bounds (meaning unknown).
-        """
-        # In CQL, null bounds mean "unknown", so result is null
-        if self.low is None or self.high is None or other.low is None or other.high is None:
-            return None
-
-        if not self.overlaps(other) and not self.meets(other) and not other.meets(self):
-            return None
-
-        # Determine low bound (take the lower/earlier one)
-        # At this point we know both lows are not None
-        if self.low < other.low:
-            new_low = self.low
-            new_low_closed = self.low_closed
-        elif self.low > other.low:
-            new_low = other.low
-            new_low_closed = other.low_closed
-        else:  # Equal
-            new_low = self.low
-            new_low_closed = self.low_closed or other.low_closed
-
-        # Determine high bound (take the higher/later one)
-        # At this point we know both highs are not None
-        if self.high > other.high:
-            new_high = self.high
-            new_high_closed = self.high_closed
-        elif self.high < other.high:
-            new_high = other.high
-            new_high_closed = other.high_closed
-        else:  # Equal
-            new_high = self.high
-            new_high_closed = self.high_closed or other.high_closed
-
-        return CQLInterval(low=new_low, high=new_high, low_closed=new_low_closed, high_closed=new_high_closed)
-
-    def intersect(self, other: "CQLInterval[Any]") -> "CQLInterval[Any] | None":
-        """Return the intersection of two intervals, or None if they don't overlap.
-
-        Returns None if either interval has null bounds (meaning unknown).
-        """
-        # In CQL, null bounds mean "unknown", so result is null
-        if self.low is None or self.high is None or other.low is None or other.high is None:
-            return None
-
-        if not self.overlaps(other):
-            return None
-
-        # Determine low bound (take the higher/later one)
-        # At this point we know both lows are not None
-        if self.low > other.low:
-            new_low = self.low
-            new_low_closed = self.low_closed
-        elif self.low < other.low:
-            new_low = other.low
-            new_low_closed = other.low_closed
-        else:  # Equal
-            new_low = self.low
-            new_low_closed = self.low_closed and other.low_closed
-
-        # Determine high bound (take the lower/earlier one)
-        # At this point we know both highs are not None
-        if self.high < other.high:
-            new_high = self.high
-            new_high_closed = self.high_closed
-        elif self.high > other.high:
-            new_high = other.high
-            new_high_closed = other.high_closed
-        else:  # Equal
-            new_high = self.high
-            new_high_closed = self.high_closed and other.high_closed
-
-        return CQLInterval(low=new_low, high=new_high, low_closed=new_low_closed, high_closed=new_high_closed)
-
-    def except_(self, other: "CQLInterval[Any]") -> "CQLInterval[Any] | None":
-        """Return the portion of self that does not overlap with other.
-
-        Returns:
-        - self if no overlap
-        - None if other completely contains self
-        - A single interval if partial overlap at one end
-        - None if other is strictly within self (would result in two intervals)
-        - None if either interval has null bounds (meaning unknown)
-        """
-        # In CQL, null bounds mean "unknown", so result is null
-        if self.low is None or self.high is None or other.low is None or other.high is None:
-            return None
-
-        if not self.overlaps(other):
-            return CQLInterval(low=self.low, high=self.high, low_closed=self.low_closed, high_closed=self.high_closed)
-
-        # Check if other completely contains self
-        if other.includes(self):
-            return None
-
-        # Check if self completely contains other (would split into two intervals)
-        # other is strictly within self if self.low < other.low and other.high < self.high
-        self_contains_other = False
-        if self.low is not None and other.low is not None and self.high is not None and other.high is not None:
-            if self.low < other.low and other.high < self.high:
-                self_contains_other = True
-            elif self.low == other.low and not self.low_closed and other.low_closed:
-                if other.high < self.high:
-                    self_contains_other = True
-            elif other.high == self.high and not self.high_closed and other.high_closed and self.low < other.low:
-                self_contains_other = True
-
-        if self_contains_other:
-            # Result would be two disjoint intervals, return None
-            return None
-
-        # Partial overlap - determine which end to keep
-        # If other starts before or at self.low, keep the right portion
-        other_covers_left = False
-        if other.low is None:
-            other_covers_left = True
-        elif self.low is None:
-            other_covers_left = False
-        elif other.low < self.low:
-            other_covers_left = True
-        elif other.low == self.low:
-            other_covers_left = other.low_closed or not self.low_closed
-
-        if other_covers_left:
-            # Keep the portion after other ends
-            if other.high is None:
-                return None  # Other extends to infinity, nothing left
-            new_low = other.high
-            new_low_closed = not other.high_closed
-            return CQLInterval(low=new_low, high=self.high, low_closed=new_low_closed, high_closed=self.high_closed)
-        else:
-            # Keep the portion before other starts
-            if other.low is None:
-                return None  # Other starts at negative infinity, nothing left
-            new_high = other.low
-            new_high_closed = not other.low_closed
-            return CQLInterval(low=self.low, high=new_high, low_closed=self.low_closed, high_closed=new_high_closed)
-
-    @property
-    def is_empty(self) -> bool:
-        """Check if interval is empty (low > high or equal with open bounds)."""
-        if self.low is None or self.high is None:
-            return False
-        if self.low > self.high:
-            return True
-        return self.low == self.high and not (self.low_closed and self.high_closed)
-
-    def width(self) -> Any | None:
-        """Calculate the width of the interval."""
-        if self.low is None or self.high is None:
-            return None
-        return self.high - self.low
+            return Edge.END if self.high_closed else None
+        return self.high if self.high_closed else predecessor(self.high)
 
     def start(self) -> Any | None:
-        """Get the start (low) of the interval."""
-        return self.low
+        """Return `start of`: the first value in the interval, which for an open bound is the one after it."""
+        first = self.first_point()
+        return type_limit(self.high, first) if isinstance(first, Edge) else first
 
     def end(self) -> Any | None:
-        """Get the end (high) of the interval."""
-        return self.high
+        """Return `end of`: the last value in the interval, which for an open bound is the one before it."""
+        last = self.last_point()
+        return type_limit(self.low, last) if isinstance(last, Edge) else last
+
+    def width(self) -> Any | None:
+        """Return the distance from the first value in the interval to the last."""
+        first, last = self.start(), self.end()
+        return None if first is None or last is None else last - first
+
+    def _holds_from_below(self, value: Any, precision: str | None) -> bool | None:
+        """Report whether a point is at or after the start.
+
+        Where the first point does not decide it an open bound is compared as written: a date is before an
+        open bound at midnight of the next day although it states no time.
+        """
+        from_first = _at_or_before(self.first_point(), value, precision)
+        if from_first is not None or self.low is None or self.low_closed or precision is not None:
+            return from_first
+        return _before(self.low, value)
+
+    def _holds_from_above(self, value: Any, precision: str | None) -> bool | None:
+        """Report whether a point is at or before the end."""
+        to_last = _at_or_before(value, self.last_point(), precision)
+        if to_last is not None or self.high is None or self.high_closed or precision is not None:
+            return to_last
+        return _before(value, self.high)
+
+    def __contains__(self, value: Any) -> bool:
+        """Report whether a value is known to be in the interval."""
+        return self.contains(value) is True
+
+    def contains(self, value: Any, precision: str | None = None) -> bool | None:
+        """Report whether a point is in the interval."""
+        if value is None:
+            return None
+        return all_of(self._holds_from_below(value, precision), self._holds_from_above(value, precision))
+
+    def properly_contains(self, value: Any, precision: str | None = None) -> bool | None:
+        """Report whether a point is in the interval and is neither its first point nor its last."""
+        if value is None:
+            return None
+        return all_of(
+            _before(self.first_point(), value, precision),
+            _before(value, self.last_point(), precision),
+        )
+
+    def includes(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether every point of another interval is in this one."""
+        return all_of(
+            self._holds_from_below(other.first_point(), precision),
+            self._holds_from_above(other.last_point(), precision),
+        )
+
+    def properly_includes(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether this interval includes another and is larger than it."""
+        return all_of(
+            self.includes(other, precision),
+            any_of(
+                _before(self.first_point(), other.first_point(), precision),
+                _before(other.last_point(), self.last_point(), precision),
+            ),
+        )
+
+    def same_as(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether two intervals start at the same point and end at the same point."""
+        return all_of(
+            _same(self.first_point(), other.first_point(), precision),
+            _same(self.last_point(), other.last_point(), precision),
+        )
+
+    def overlaps(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether two intervals have a point in common."""
+        return all_of(
+            _at_or_before(self.first_point(), other.last_point(), precision),
+            _at_or_before(other.first_point(), self.last_point(), precision),
+        )
+
+    def overlaps_before(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether this interval overlaps another and starts before it."""
+        return all_of(_before(self.first_point(), other.first_point(), precision), self.overlaps(other, precision))
+
+    def overlaps_after(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether this interval overlaps another and ends after it."""
+        return all_of(_before(other.last_point(), self.last_point(), precision), self.overlaps(other, precision))
+
+    def meets(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether one interval ends right before the other starts."""
+        return any_of(self.meets_before(other, precision), self.meets_after(other, precision))
+
+    def meets_before(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether this interval ends right before another starts."""
+        last, first = self.last_point(), other.first_point()
+        if isinstance(last, Edge) or isinstance(first, Edge):
+            return False
+        try:
+            return _same(successor(last), first, precision)
+        except CQLError:
+            return False
+
+    def meets_after(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether this interval starts right after another ends."""
+        return other.meets_before(self, precision)
+
+    def starts(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether this interval starts where another does and ends no later."""
+        return all_of(
+            _same(self.first_point(), other.first_point(), precision),
+            _at_or_before(self.last_point(), other.last_point(), precision),
+        )
+
+    def ends(self, other: "CQLInterval[Any]", precision: str | None = None) -> bool | None:
+        """Report whether this interval ends where another does and starts no earlier."""
+        return all_of(
+            _at_or_before(other.first_point(), self.first_point(), precision),
+            _same(self.last_point(), other.last_point(), precision),
+        )
+
+    def _from(self, low: "CQLInterval[Any]", high: "CQLInterval[Any]") -> "CQLInterval[Any]":
+        """Return the interval from one interval's low bound to another's high bound, as they are written."""
+        return CQLInterval(low=low.low, low_closed=low.low_closed, high=high.high, high_closed=high.high_closed)
+
+    def union(self, other: "CQLInterval[Any]") -> "CQLInterval[Any] | None":
+        """Return the interval holding the points of both, or None when they neither overlap nor meet."""
+        if any_of(self.overlaps(other), self.meets(other)) is not True:
+            return None
+        low, high = (
+            _at_or_before(self.first_point(), other.first_point()),
+            _at_or_before(other.last_point(), self.last_point()),
+        )
+        if low is None or high is None:
+            return None
+        return self._from(self if low else other, self if high else other)
+
+    def intersect(self, other: "CQLInterval[Any]") -> "CQLInterval[Any] | None":
+        """Return the points both intervals hold, or None when there are none."""
+        if self.overlaps(other) is not True:
+            return None
+        low, high = (
+            _at_or_before(other.first_point(), self.first_point()),
+            _at_or_before(self.last_point(), other.last_point()),
+        )
+        if low is None or high is None:
+            return None
+        return self._from(self if low else other, self if high else other)
+
+    def except_(self, other: "CQLInterval[Any]") -> "CQLInterval[Any] | None":
+        """Return the points of this interval the other does not hold.
+
+        None when nothing is left, and when what is left is two intervals.
+        """
+        overlapping = self.overlaps(other)
+        if overlapping is None:
+            return None
+        if not overlapping:
+            return self.model_copy()
+        starts_before = _before(self.first_point(), other.first_point())
+        ends_after = _before(other.last_point(), self.last_point())
+        if starts_before is None or ends_after is None or starts_before == ends_after:
+            return None
+        if starts_before:
+            return CQLInterval(
+                low=self.low, low_closed=self.low_closed, high=other.low, high_closed=not other.low_closed
+            )
+        return CQLInterval(
+            low=other.high, low_closed=not other.high_closed, high=self.high, high_closed=self.high_closed
+        )
 
     def __eq__(self, other: object) -> bool:
-        if isinstance(other, CQLInterval):
-            return (
-                self.low == other.low
-                and self.high == other.high
-                and self.low_closed == other.low_closed
-                and self.high_closed == other.high_closed
-            )
-        return False
+        """Report whether two intervals are written the same or hold the same points."""
+        if not isinstance(other, CQLInterval):
+            return False
+        mine = (self.low, self.high, self.low_closed, self.high_closed)
+        if mine == (other.low, other.high, other.low_closed, other.high_closed):
+            return True
+        try:
+            return self.same_as(other) is True
+        except CQLError:
+            return False
 
     def __hash__(self) -> int:
-        # Make low and high hashable
-        low_hash = hash(self.low) if self.low is not None else 0
-        high_hash = hash(self.high) if self.high is not None else 0
-        return hash((low_hash, high_hash, self.low_closed, self.high_closed))
+        """Hash the points the interval runs between, so equal intervals hash alike however they are written."""
+        try:
+            return hash((self.first_point(), self.last_point()))
+        except CQLError:
+            return hash((self.low, self.high))
 
     def __str__(self) -> str:
         low_bracket = "[" if self.low_closed else "("
