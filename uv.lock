@@ -17,8 +17,8 @@ members = [
 [manifest.dependency-groups]
 dev = [
     { name = "coverage", extras = ["toml"], specifier = ">=7.16.0" },
-    { name = "dhis2w-cli", specifier = "==1.39.1" },
-    { name = "dhis2w-core", extras = ["testing"], specifier = "==1.39.1" },
+    { name = "dhis2w-cli", specifier = "==1.40.0" },
+    { name = "dhis2w-core", extras = ["testing"], specifier = "==1.40.0" },
     { name = "httpx2", specifier = ">=2.12.0" },
     { name = "hypothesis", specifier = ">=6.168.0" },
     { name = "mkdocs", specifier = ">=1.6" },
@@ -599,35 +599,35 @@ wheels = [
 
 [[package]]
 name = "dhis2w-cli"
-version = "1.39.1"
+version = "1.40.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dhis2w-core" },
     { name = "rich" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/18/73/2a76a6bf3c855ba0002ee4a6ece77c2f2f0c3a5c5f6a61f6482d6c62e3a8/dhis2w_cli-1.39.1.tar.gz", hash = "sha256:4a1608f1811065dbcd21dea70ce55efb8c7e549feb7e7884d9c1c212ff947349", size = 7581, upload-time = "2027-01-01T16:42:00.649Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ce/10/8055355ee64424caa88688761b5c91aab3a94e6ba929e1d9fbb316775b52/dhis2w_cli-1.40.0.tar.gz", hash = "sha256:700e8d40444d68dc42944a693d134cfbb0f902e19d402a576eb5e8faefbcb7a8", size = 7560, upload-time = "2027-01-01T18:03:28.951Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/42/d9e90e401f0593347a9eb01f17da94a95f0c7ff39e3114f0bd6ce26b37de/dhis2w_cli-1.39.1-py3-none-any.whl", hash = "sha256:2df06f8c05703ea1949f9b3f3c6b0ef8c252be6525f74c30960e4fdf2afc5e32", size = 8791, upload-time = "2027-01-01T16:41:55.809Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/0f/e772e4465e1dfcddbc6ae52a9ff0838d648fe03753a60df7b05fc726d633/dhis2w_cli-1.40.0-py3-none-any.whl", hash = "sha256:b803046e2f9437976c8751d041f380408de9eff5d8f52f8bc7d4ab22618d5036", size = 8772, upload-time = "2027-01-01T18:03:24.113Z" },
 ]
 
 [[package]]
 name = "dhis2w-client"
-version = "1.39.1"
+version = "1.40.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "geojson-pydantic" },
     { name = "httpx2" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d8/87/45ef374b87c63fae13f7edb7410356bc4586618f3ed349635d0cf0cb6160/dhis2w_client-1.39.1.tar.gz", hash = "sha256:4158f5fc8c50a2b111dec8868086520dc73d190d7d6f4daa347a826d315cc15b", size = 2964041, upload-time = "2027-01-01T16:42:01.603Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ba/d0/34355e653bad0108fbaa8b7d00661fb2091b8a1938b708fc524751e7b24f/dhis2w_client-1.40.0.tar.gz", hash = "sha256:dc6c3ea5db090d2b50f0d5b66045ea44abcace2240642a0090f01408e72c0ef2", size = 2983770, upload-time = "2027-01-01T18:03:30.375Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/74/41/b342ec95eb65c560306e8f599abdf520becb651ea6a51f2e738a381127f9/dhis2w_client-1.39.1-py3-none-any.whl", hash = "sha256:da00a9a9a63eb279ef764f21bbfde404bc9eb650cf752527aa519435e9bd7f3c", size = 4669024, upload-time = "2027-01-01T16:41:57.572Z" },
+    { url = "https://files.pythonhosted.org/packages/56/a4/737326e7b5fb552c7608b86966b69cd209299a8c13763b12e60b4cca3aa3/dhis2w_client-1.40.0-py3-none-any.whl", hash = "sha256:9d88be02b11fd20c94fc1a27f9f1c4aff3daeb2a795fd3c9259f19b26a8365e0", size = 4688376, upload-time = "2027-01-01T18:03:25.787Z" },
 ]
 
 [[package]]
 name = "dhis2w-core"
-version = "1.39.1"
+version = "1.40.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiosqlite" },
@@ -642,9 +642,9 @@ dependencies = [
     { name = "tomli-w" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/25/ec/d41d921b48ece5a423cb815c7033df36bbebee019e6335120fce14d26c9c/dhis2w_core-1.39.1.tar.gz", hash = "sha256:3d70dfb6c9ed1f1375857e224911afcf0290a88e3f9b098a2446e3d800450eef", size = 786125, upload-time = "2027-01-01T16:42:03.261Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/13/b6/c1ab274561568a92eaaa9cb086aef0187b86634a448f2cb76bc67f9c73a0/dhis2w_core-1.40.0.tar.gz", hash = "sha256:4a84684dccc243e9d0f37e03bada90fc7f1a09df124f8ab9f8efb37cd2b8e71a", size = 791410, upload-time = "2027-01-01T18:03:32.697Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/1f/593307ff0de45802222661276841ef6d96ac01b902fabf76781226b7669a/dhis2w_core-1.39.1-py3-none-any.whl", hash = "sha256:be8e65e5fe44a8238450bcf82b190f52276ab8984deb441b2b0e65c6afacb245", size = 945506, upload-time = "2027-01-01T16:41:59.374Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/7f/869a7fd02dd401d09d70f10df117bfa855787eb7c3ed8573a8eca66df880/dhis2w_core-1.40.0-py3-none-any.whl", hash = "sha256:1d76c4deb78f94252799a45ba14196a3b9227171c99b907760adb8346980904e", size = 950789, upload-time = "2027-01-01T18:03:27.646Z" },
 ]
 
 [package.optional-dependencies]
@@ -657,7 +657,7 @@ testing = [
 
 [[package]]
 name = "dhis2w-fhir"
-version = "1.39.1"
+version = "1.40.0"
 source = { editable = "packages/dhis2w-fhir" }
 dependencies = [
     { name = "dhis2w-client" },
@@ -673,8 +673,8 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dhis2w-client", specifier = "==1.39.1" },
-    { name = "dhis2w-core", specifier = "==1.39.1" },
+    { name = "dhis2w-client", specifier = "==1.40.0" },
+    { name = "dhis2w-core", specifier = "==1.40.0" },
     { name = "dhis2w-fhir-engine", editable = "packages/dhis2w-fhir-engine" },
     { name = "fpdf2", specifier = ">=2.8.7" },
     { name = "jinja2", specifier = ">=3.1.6" },
@@ -686,7 +686,7 @@ requires-dist = [
 
 [[package]]
 name = "dhis2w-fhir-engine"
-version = "1.39.1"
+version = "1.40.0"
 source = { editable = "packages/dhis2w-fhir-engine" }
 dependencies = [
     { name = "antlr4-python3-runtime" },
@@ -706,7 +706,7 @@ cli = [
 [package.metadata]
 requires-dist = [
     { name = "antlr4-python3-runtime", specifier = ">=4.13.2" },
-    { name = "dhis2w-client", specifier = "==1.39.1" },
+    { name = "dhis2w-client", specifier = "==1.40.0" },
     { name = "fastapi", specifier = ">=0.141.1" },
     { name = "httpx2", specifier = ">=2.12.0" },
     { name = "pydantic", specifier = ">=2.13" },
@@ -718,7 +718,7 @@ provides-extras = ["cli"]
 
 [[package]]
 name = "dhis2w-fhir-serve"
-version = "1.39.1"
+version = "1.40.0"
 source = { editable = "packages/dhis2w-fhir-serve" }
 dependencies = [
     { name = "aiosqlite" },
@@ -735,8 +735,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22" },
-    { name = "dhis2w-client", specifier = "==1.39.1" },
-    { name = "dhis2w-core", specifier = "==1.39.1" },
+    { name = "dhis2w-client", specifier = "==1.40.0" },
+    { name = "dhis2w-core", specifier = "==1.40.0" },
     { name = "dhis2w-fhir", editable = "packages/dhis2w-fhir" },
     { name = "dhis2w-fhir-engine", editable = "packages/dhis2w-fhir-engine" },
     { name = "fastapi", specifier = ">=0.141.1" },
