@@ -435,7 +435,7 @@ class TestMathFunctions:
 
     def test_round(self, evaluator: Any) -> None:
         result = evaluator.evaluate("(4.567).round(2)", None)
-        assert result == [4.57]
+        assert result == [Decimal("4.57")]
 
     def test_sqrt(self, evaluator: Any) -> None:
         result = evaluator.evaluate("(9).sqrt()", None)
@@ -965,9 +965,11 @@ class TestQuantity:
         assert result == [Quantity(value=Decimal("7"), unit="kg")]
 
     def test_quantity_different_units(self, evaluator: Any) -> None:
-        """Quantity arithmetic with different units returns empty."""
-        result = evaluator.evaluate("10 'kg' + 5 'lb'", None)
-        assert result == []
+        """Quantities of one kind add in the finer unit, and of two kinds not at all."""
+        from dhis2w_fhir_engine.evaluation.types import Quantity
+
+        assert evaluator.evaluate("10 'kg' + 5 'g'", None) == [Quantity(value=Decimal("10005"), unit="g")]
+        assert evaluator.evaluate("10 'kg' + 5 'm'", None) == []
 
 
 # ==============================================================================
@@ -1274,19 +1276,19 @@ class TestTypeConversions:
 
     def test_to_date_valid(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'2024-06-15'.toDate()", None)
-        assert result == ["2024-06-15"]
+        assert result == [FHIRDate.parse("2024-06-15")]
 
     def test_to_date_year_only(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'2024'.toDate()", None)
-        assert result == ["2024"]
+        assert result == [FHIRDate.parse("2024")]
 
     def test_to_date_year_month(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'2024-06'.toDate()", None)
-        assert result == ["2024-06"]
+        assert result == [FHIRDate.parse("2024-06")]
 
     def test_to_date_from_datetime(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'2024-06-15T10:30:00'.toDate()", None)
-        assert result == ["2024-06-15"]
+        assert result == [FHIRDate.parse("2024-06-15")]
 
     def test_to_date_invalid(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'invalid'.toDate()", None)
@@ -1302,7 +1304,7 @@ class TestTypeConversions:
 
     def test_to_datetime_valid(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'2024-06-15T10:30:00'.toDateTime()", None)
-        assert result == ["2024-06-15T10:30:00"]
+        assert result == [FHIRDateTime.parse("2024-06-15T10:30:00")]
 
     def test_to_datetime_invalid(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'invalid'.toDateTime()", None)
@@ -1318,15 +1320,15 @@ class TestTypeConversions:
 
     def test_to_time_valid(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'10:30:00'.toTime()", None)
-        assert result == ["10:30:00"]
+        assert result == [FHIRTime.parse("10:30:00")]
 
     def test_to_time_hour_only(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'10'.toTime()", None)
-        assert result == ["10"]
+        assert result == [FHIRTime.parse("10")]
 
     def test_to_time_with_t_prefix(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'T10:30:00'.toTime()", None)
-        assert result == ["10:30:00"]
+        assert result == [FHIRTime.parse("10:30:00")]
 
     def test_to_time_invalid(self, evaluator: Any) -> None:
         result = evaluator.evaluate("'invalid'.toTime()", None)

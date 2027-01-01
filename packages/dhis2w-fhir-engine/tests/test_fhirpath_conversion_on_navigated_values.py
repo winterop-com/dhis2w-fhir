@@ -40,8 +40,8 @@ from dhis2w_fhir_engine.evaluation.fhirpath.functions.math import (
     fn_sqrt,
     fn_truncate,
 )
-from dhis2w_fhir_engine.evaluation.fhirpath.visitor import _PrimitiveWithExtension
-from dhis2w_fhir_engine.evaluation.types import Quantity
+from dhis2w_fhir_engine.evaluation.fhirpath.values import FhirPrimitive
+from dhis2w_fhir_engine.evaluation.types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
 PATIENT: dict[str, Any] = {
     "resourceType": "Patient",
@@ -65,9 +65,9 @@ def context() -> EvaluationContext:
     return EvaluationContext(resource=PATIENT)
 
 
-def wrapped(value: Any, element_name: str = "element") -> _PrimitiveWithExtension:
+def wrapped(value: Any, element_name: str = "element") -> FhirPrimitive:
     """Wrap a value the way navigation wraps a FHIR primitive that carries extensions."""
-    return _PrimitiveWithExtension(value, {"extension": []}, element_name, "Patient")
+    return FhirPrimitive(value, {"extension": []}, element_name, "Patient")
 
 
 class TestConversionOnWrappedPrimitives:
@@ -116,21 +116,23 @@ class TestConversionOnWrappedPrimitives:
         assert fn_to_string(context, [wrapped(False, "deceasedBoolean")]) == ["false"]
 
     def test_to_date_reads_a_wrapped_date(self, context: EvaluationContext) -> None:
-        assert fn_to_date(context, [wrapped("1974-12-25", "birthDate")]) == ["1974-12-25"]
-        assert fn_to_date(context, [wrapped("1974-12", "birthDate")]) == ["1974-12"]
+        assert fn_to_date(context, [wrapped("1974-12-25", "birthDate")]) == [FHIRDate.parse("1974-12-25")]
+        assert fn_to_date(context, [wrapped("1974-12", "birthDate")]) == [FHIRDate.parse("1974-12")]
 
     def test_to_date_takes_the_date_part_of_a_wrapped_datetime(self, context: EvaluationContext) -> None:
         """The conversion table takes the Date portion of a DateTime."""
-        assert fn_to_date(context, [wrapped("2024-03-15T10:30:00Z", "effectiveDateTime")]) == ["2024-03-15"]
+        assert fn_to_date(context, [wrapped("2024-03-15T10:30:00Z", "effectiveDateTime")]) == [
+            FHIRDate.parse("2024-03-15")
+        ]
 
     def test_to_datetime_reads_a_wrapped_datetime(self, context: EvaluationContext) -> None:
         assert fn_to_datetime(context, [wrapped("2024-03-15T10:30:00Z", "effectiveDateTime")]) == [
-            "2024-03-15T10:30:00Z"
+            FHIRDateTime.parse("2024-03-15T10:30:00Z")
         ]
-        assert fn_to_datetime(context, [wrapped("1974-12-25", "birthDate")]) == ["1974-12-25"]
+        assert fn_to_datetime(context, [wrapped("1974-12-25", "birthDate")]) == [FHIRDateTime.parse("1974-12-25")]
 
     def test_to_time_reads_a_wrapped_time(self, context: EvaluationContext) -> None:
-        assert fn_to_time(context, [wrapped("10:30:00", "time")]) == ["10:30:00"]
+        assert fn_to_time(context, [wrapped("10:30:00", "time")]) == [FHIRTime.parse("10:30:00")]
         assert fn_to_time(context, [wrapped("not a time", "time")]) == []
 
     def test_to_quantity_reads_a_wrapped_number(self, context: EvaluationContext) -> None:
@@ -186,9 +188,9 @@ class TestConversionOnRawLiterals:
             ("true.toInteger()", [1]),
             ("1.toDecimal()", [Decimal(1)]),
             ("true.toString()", ["true"]),
-            ("'2024-03-15'.toDate()", ["2024-03-15"]),
-            ("'2024-03-15T10:30:00Z'.toDateTime()", ["2024-03-15T10:30:00Z"]),
-            ("'10:30:00'.toTime()", ["10:30:00"]),
+            ("'2024-03-15'.toDate()", [FHIRDate.parse("2024-03-15")]),
+            ("'2024-03-15T10:30:00Z'.toDateTime()", [FHIRDateTime.parse("2024-03-15T10:30:00Z")]),
+            ("'10:30:00'.toTime()", [FHIRTime.parse("10:30:00")]),
             ("'2024-03-15'.convertsToDate()", [True]),
             ("'apple'.convertsToInteger()", [False]),
             ("{}.toString()", []),
@@ -210,15 +212,15 @@ class TestConversionThroughNavigation:
             ("Patient.active.toInteger()", PATIENT, [1]),
             ("Patient.active.toString()", PATIENT, ["true"]),
             ("Patient.birthDate.toString()", PATIENT, ["1974-12-25"]),
-            ("Patient.birthDate.toDate()", PATIENT, ["1974-12-25"]),
-            ("Patient.birthDate.toDateTime()", PATIENT, ["1974-12-25"]),
+            ("Patient.birthDate.toDate()", PATIENT, [FHIRDate.parse("1974-12-25")]),
+            ("Patient.birthDate.toDateTime()", PATIENT, [FHIRDateTime.parse("1974-12-25")]),
             ("Patient.multipleBirthInteger.toInteger()", PATIENT, [3]),
             ("Patient.multipleBirthInteger.toDecimal()", PATIENT, [Decimal(3)]),
             ("Patient.multipleBirthInteger.toString()", PATIENT, ["3"]),
             ("Patient.active.convertsToBoolean()", PATIENT, [True]),
             ("Patient.birthDate.convertsToDate()", PATIENT, [True]),
             ("Patient.multipleBirthInteger.convertsToInteger()", PATIENT, [True]),
-            ("Observation.effectiveDateTime.toDateTime()", OBSERVATION, ["2024-03-15T10:30:00Z"]),
+            ("Observation.effectiveDateTime.toDateTime()", OBSERVATION, [FHIRDateTime.parse("2024-03-15T10:30:00Z")]),
             ("Observation.status.toString()", OBSERVATION, ["final"]),
         ],
     )
@@ -242,7 +244,7 @@ class TestMathOnWrappedPrimitives:
         assert fn_floor(context, [wrapped(-2.5, "value")]) == [-3]
 
     def test_round(self, context: EvaluationContext) -> None:
-        assert fn_round(context, [wrapped(2.567, "value")], 2) == [2.57]
+        assert fn_round(context, [wrapped(2.567, "value")], 2) == [Decimal("2.57")]
 
     def test_truncate(self, context: EvaluationContext) -> None:
         assert fn_truncate(context, [wrapped(2.9, "value")]) == [2]

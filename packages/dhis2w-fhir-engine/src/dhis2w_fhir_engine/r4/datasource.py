@@ -144,6 +144,9 @@ class FHIRDataSource:
         """
         code_value = self._get_nested_value(resource, code_path)
         if code_value is None:
+            # A choice element is written with its type: `medication` as `medicationCodeableConcept`
+            code_value = self._get_nested_value(resource, f"{code_path}CodeableConcept")
+        if code_value is None:
             return False
 
         # Extract coding array from CodeableConcept
@@ -236,10 +239,8 @@ class FHIRDataSource:
             if end:
                 end = FHIRDateTime.parse(end) if "T" in end else FHIRDate.parse(end)
 
-            # Check if period overlaps with date_range
-            if start and date_range.high and start > date_range.high:
-                return False
-            return not (end and date_range.low and end < date_range.low)
+            period: CQLInterval[Any] = CQLInterval(low=start or None, high=end or None)
+            return period.overlaps(date_range) is True
 
         # Check if date is in range
         return date_value in date_range
@@ -276,12 +277,14 @@ class FHIRDataSource:
         """
         if context is None or not context.resource:
             return resources
-        if context.resource.get("resourceType") != "Patient" or resource_type == "Patient":
+        if context.resource.get("resourceType") != "Patient":
             return resources
         patient_id = context.resource.get("id")
         if not patient_id:
             return resources
         patient_reference = self.canonical_reference(f"Patient/{patient_id}")
+        if resource_type == "Patient":
+            return [r for r in resources if self.canonical_reference(f"Patient/{r.get('id')}") == patient_reference]
         return [r for r in resources if self._references_patient(r, patient_reference)]
 
     def _references_patient(self, resource: dict[str, Any], patient_reference: str) -> bool:

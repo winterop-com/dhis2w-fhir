@@ -6,9 +6,9 @@
 # are funnelled through the small typed helpers below rather than being silenced.
 # pyright: reportIncompatibleMethodOverride=false
 
-import operator
 from decimal import Decimal
-from typing import Any, TypeGuard, cast
+from functools import cmp_to_key
+from typing import Any, cast
 
 from antlr4 import ParserRuleContext  # type: ignore[import-untyped]
 from antlr4.tree.Tree import ParseTree  # type: ignore[import-untyped]
@@ -19,13 +19,24 @@ from ..context import EvaluationContext
 from ..exceptions import FHIRPathError
 from ..functions import FunctionRegistry
 from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
+from .arithmetic import added, multiplied
+from .functions.comparison import compare, equality_key, same_item
+from .values import (
+    CALENDAR_WORDS,
+    ChoiceElement,
+    FhirPrimitive,
+    calendar_quantity,
+    is_number,
+    require_single,
+    singleton_boolean,
+    system_value,
+    underlying_value,
+)
 
 
 def _is_primitive(value: Any) -> bool:
     """Check if a value is a FHIR primitive type (not a complex type/dict)."""
-    from decimal import Decimal as PyDecimal
-
-    return isinstance(value, (bool, int, float, str, PyDecimal)) and not isinstance(value, dict)
+    return isinstance(value, bool | int | float | str | Decimal)
 
 
 def _node_text(node: Any) -> str:
@@ -61,13 +72,6 @@ def _get_identifier_text(identifier_ctx: Any) -> str:
     return text
 
 
-def _underlying_value(value: Any) -> Any:
-    """Unwrap a FHIR primitive that carries extensions so comparisons act on the plain value."""
-    if isinstance(value, _PrimitiveWithExtension):
-        return value.value
-    return value
-
-
 #: The functions defined over one item. Given more, the specification has them signal an error.
 _SINGLE_ITEM_FUNCTIONS = frozenset(
     """
@@ -78,119 +82,6 @@ _SINGLE_ITEM_FUNCTIONS = frozenset(
     toDate toDateTime toDecimal toInteger toQuantity toString toTime trim truncate unescape upper year
     """.split()  # noqa: SIM905
 )
-
-
-def require_single(collection: list[Any], reader: str) -> None:
-    """Refuse several items where one is read, rather than answer from the first and drop the others."""
-    if len(collection) > 1:
-        raise FHIRPathError(f"{reader} takes a single item and was given {len(collection)}")
-
-
-def singleton_boolean(collection: list[Any] | None) -> bool | None:
-    """Read a collection as a boolean under the FHIRPath singleton evaluation of collections rule.
-
-    A single Boolean item evaluates to its own value, so `active` reads as false when the resource says
-    `"active": false` - a FHIR primitive carrying its `_element` extensions counts as the boolean it wraps,
-    not as "an item is present". A single item of any other type evaluates to true, and an empty collection
-    evaluates to empty, which the callers spell as `None`. Several items are an error.
-    """
-    if not collection:
-        return None
-    require_single(collection, "A condition")
-    value = _underlying_value(collection[0])
-    return value if isinstance(value, bool) else True
-
-
-class _PrimitiveWithExtension:
-    """Wrapper for FHIR primitive values from resources.
-
-    In FHIR JSON, primitive values with extensions are represented as:
-        {"birthDate": "1974-12-25", "_birthDate": {"extension": [...]}}
-
-    This wrapper keeps the primitive value and extension data together
-    so that the extension() function can access the extensions.
-    It also tracks the element name to support type checking.
-    """
-
-    __slots__ = ("value", "extension_data", "element_name", "resource_type", "parent", "member_name")
-
-    def __init__(
-        self,
-        value: Any,
-        extension_data: dict[str, Any] | None = None,
-        element_name: str | None = None,
-        resource_type: str | None = None,
-        parent: dict[str, Any] | None = None,
-        member_name: str | None = None,
-    ):
-        self.value = value
-        self.extension_data = extension_data or {}
-        self.element_name = element_name
-        self.resource_type = resource_type
-        self.parent = parent
-        self.member_name = element_name if member_name is None else member_name
-
-    def __eq__(self, other: Any) -> bool:
-        """For comparison, use the underlying value."""
-        equal: bool = self.value == _underlying_value(other)
-        return equal
-
-    def __hash__(self) -> int:
-        """For hashing, use the underlying value."""
-        return hash(self.value)
-
-    def __repr__(self) -> str:
-        return f"_PrimitiveWithExtension({self.value!r})"
-
-    def __str__(self) -> str:
-        return str(self.value)
-
-    def __lt__(self, other: Any) -> bool:
-        less_than: bool = self.value < _underlying_value(other)
-        return less_than
-
-    def __le__(self, other: Any) -> bool:
-        less_or_equal: bool = self.value <= _underlying_value(other)
-        return less_or_equal
-
-    def __gt__(self, other: Any) -> bool:
-        greater_than: bool = self.value > _underlying_value(other)
-        return greater_than
-
-    def __ge__(self, other: Any) -> bool:
-        greater_or_equal: bool = self.value >= _underlying_value(other)
-        return greater_or_equal
-
-
-def typed_primitive(value: Any, type_name: str | None, extension_data: dict[str, Any] | None = None) -> Any:
-    """Present a primitive as the evaluator sees one navigated out of a resource, with its FHIR type and extensions."""
-    return _PrimitiveWithExtension(value, extension_data, type_name, member_name="")
-
-
-def unwrap_primitives(value: Any) -> Any:
-    """Return a FHIRPath result with FHIR primitives replaced by their plain Python values.
-
-    Evaluation carries a FHIR primitive together with the extensions declared on its `_element` sibling, so
-    that `extension()` can reach them. Anything that displays or serialises a result wants the plain value.
-
-    Args:
-        value: A FHIRPath result: a single value, a list, or a dict of them
-
-    Returns:
-        The same shape with every wrapped primitive replaced by the value it wraps
-    """
-    if isinstance(value, _PrimitiveWithExtension):
-        return value.value
-    if isinstance(value, list):
-        return [unwrap_primitives(item) for item in value]
-    if isinstance(value, dict):
-        return {key: unwrap_primitives(item) for key, item in value.items()}
-    return value
-
-
-def _is_number(value: Any) -> TypeGuard[int | float | Decimal]:
-    """Whether arithmetic applies to a value; a Python bool is an int, and a FHIRPath Boolean is no number."""
-    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
 
 
 class FHIRPathEvaluatorVisitor(fhirpathVisitor):
@@ -262,10 +153,10 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
 
         sign = _node_text(ctx.getChild(0))
         require_single(result, sign)
-        value = _underlying_value(result[0])
+        value = system_value(result[0])
         if isinstance(value, Quantity):
-            return [Quantity(value=-value.value, unit=value.unit)] if sign == "-" else result
-        if not _is_number(value):
+            return [value.model_copy(update={"value": -value.value})] if sign == "-" else result
+        if not is_number(value):
             raise FHIRPathError(f"{sign} takes a number or a quantity")
         return [-value] if sign == "-" else result
 
@@ -280,114 +171,8 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         if not left or not right:
             return []
 
-        # A value navigated out of a resource is a wrapped primitive; arithmetic acts on what it holds.
-        left_val = _underlying_value(left[0])
-        right_val = _underlying_value(right[0])
-
-        # Handle Quantity arithmetic
-        left_is_qty = isinstance(left_val, Quantity)
-        right_is_qty = isinstance(right_val, Quantity)
-
-        if left_is_qty or right_is_qty:
-            return self._quantity_arithmetic(left_val, right_val, op, left_is_qty, right_is_qty)
-
-        if not _is_number(left_val) or not _is_number(right_val):
-            return []
-
-        return self._number_arithmetic(left_val, right_val, op)
-
-    def _number_arithmetic(self, left: int | float | Decimal, right: int | float | Decimal, op: str) -> list[Any]:
-        """Apply a math operator to two numbers.
-
-        Two Integers give an Integer, and a Decimal on either side gives a Decimal. The operators that
-        name their own result are `/`, always a Decimal, and `div`, always an Integer.
-        """
-        left_decimal = Decimal(str(left))
-        right_decimal = Decimal(str(right))
-        if op in ("/", "div", "mod") and right_decimal == 0:
-            return []
-        try:
-            if op == "/":
-                return [left_decimal / right_decimal]
-            if op == "div":
-                return [int(left_decimal // right_decimal)]
-            if op == "mod":
-                remainder = left_decimal % right_decimal
-                return [int(remainder) if isinstance(left, int) and isinstance(right, int) else remainder]
-        except ArithmeticError:
-            return []
-        operate = {"*": operator.mul, "+": operator.add, "-": operator.sub}.get(op)
-        if operate is None:
-            return []
-        if isinstance(left, int) and isinstance(right, int):
-            return [operate(left, right)]
-        return [operate(left_decimal, right_decimal)]
-
-    def _quantity_arithmetic(
-        self, left_val: Any, right_val: Any, op: str, left_is_qty: bool, right_is_qty: bool
-    ) -> list[Any]:
-        """Handle quantity arithmetic operations."""
-        try:
-            if op == "*":
-                if left_is_qty and right_is_qty:
-                    # Quantity * Quantity: combine units
-                    left_qty: Quantity = left_val
-                    right_qty: Quantity = right_val
-                    # Try to convert right to left's unit for same-dimension quantities
-                    from dhis2w_fhir_engine.evaluation.units import convert_quantity
-
-                    converted = convert_quantity(right_qty.value, right_qty.unit, left_qty.unit)
-                    if converted is not None:
-                        # Same dimension - multiply values and square the unit
-                        new_value = left_qty.value * Decimal(str(converted))
-                        new_unit = left_qty.unit + "2"
-                        return [Quantity(value=new_value, unit=new_unit)]
-                    else:
-                        # Different dimensions - combine units
-                        new_value = left_qty.value * right_qty.value
-                        new_unit = f"{left_qty.unit}.{right_qty.unit}"
-                        return [Quantity(value=new_value, unit=new_unit)]
-                elif left_is_qty:
-                    # Quantity * number
-                    qty: Quantity = left_val
-                    num = Decimal(str(right_val))
-                    return [Quantity(value=qty.value * num, unit=qty.unit)]
-                else:
-                    # number * Quantity
-                    num = Decimal(str(left_val))
-                    qty = right_val
-                    return [Quantity(value=num * qty.value, unit=qty.unit)]
-
-            elif op == "/":
-                if left_is_qty and right_is_qty:
-                    # Quantity / Quantity
-                    left_qty = left_val
-                    right_qty = right_val
-                    if right_qty.value == 0:
-                        return []
-                    if left_qty.unit == right_qty.unit:
-                        # Same unit - result is unitless
-                        return [Quantity(value=left_qty.value / right_qty.value, unit="1")]
-                    else:
-                        # Different units - combine as division
-                        new_value = left_qty.value / right_qty.value
-                        new_unit = f"{left_qty.unit}/{right_qty.unit}"
-                        return [Quantity(value=new_value, unit=new_unit)]
-                elif left_is_qty:
-                    # Quantity / number
-                    qty = left_val
-                    num = Decimal(str(right_val))
-                    if num == 0:
-                        return []
-                    return [Quantity(value=qty.value / num, unit=qty.unit)]
-                else:
-                    # number / Quantity - not typically supported
-                    return []
-
-            # div and mod not supported for quantities
-            return []
-        except (ZeroDivisionError, ArithmeticError):
-            return []
+        answer = multiplied(left[0], right[0], op)
+        return [] if answer is None else [answer]
 
     def visitAdditiveExpression(self, ctx: fhirpathParser.AdditiveExpressionContext) -> list[Any]:
         """Visit additive expression (+, -, &)."""
@@ -400,212 +185,23 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
 
         # String concatenation with &
         if op == "&":
-            left_str = str(_underlying_value(left[0])) if left else ""
-            right_str = str(_underlying_value(right[0])) if right else ""
+            left_str = str(underlying_value(left[0])) if left else ""
+            right_str = str(underlying_value(right[0])) if right else ""
             return [left_str + right_str]
 
         if not left or not right:
             return []
 
-        # A value navigated out of a resource is a wrapped primitive; arithmetic acts on what it holds.
-        left_val = _underlying_value(left[0])
-        right_val = _underlying_value(right[0])
-
-        # Handle Quantity arithmetic
-        if isinstance(left_val, Quantity) and isinstance(right_val, Quantity):
-            if left_val.unit == right_val.unit:
-                if op == "+":
-                    return [Quantity(value=left_val.value + right_val.value, unit=left_val.unit)]
-                elif op == "-":
-                    return [Quantity(value=left_val.value - right_val.value, unit=left_val.unit)]
-            return []
-
-        # Handle date/datetime arithmetic with Quantity
-        if isinstance(left_val, (FHIRDate, FHIRDateTime)) and isinstance(right_val, Quantity):
-            result = self._date_add(left_val, right_val, op)
-            return [result] if result else []
-
-        # Handle string concatenation with +
-        if isinstance(left_val, str) and isinstance(right_val, str):
-            if op == "+":
-                return [left_val + right_val]
-            raise FHIRPathError(f"{op} is not defined for two strings")
-
-        if not _is_number(left_val) or not _is_number(right_val):
-            return []
-
-        return self._number_arithmetic(left_val, right_val, op)
-
-    def _date_add(
-        self, date_val: FHIRDate | FHIRDateTime, quantity: Quantity, op: str
-    ) -> FHIRDate | FHIRDateTime | None:
-        """Add or subtract a duration from a date/datetime."""
-        unit = quantity.unit.lower()
-        amount = int(quantity.value)
-        if op == "-":
-            amount = -amount
-
-        # Map common duration units (both UCUM codes and calendar duration names)
-        unit_map = {
-            # Calendar duration names (singular and plural)
-            "year": "year",
-            "years": "year",
-            "month": "month",
-            "months": "month",
-            "day": "day",
-            "days": "day",
-            "week": "week",
-            "weeks": "week",
-            "hour": "hour",
-            "hours": "hour",
-            "minute": "minute",
-            "minutes": "minute",
-            "second": "second",
-            "seconds": "second",
-            "millisecond": "millisecond",
-            "milliseconds": "millisecond",
-            # UCUM codes
-            "a": "year",
-            "mo": "month",
-            "d": "day",
-            "wk": "week",
-            "h": "hour",
-            "min": "minute",
-            "s": "second",
-            "ms": "millisecond",
-        }
-
-        normalized_unit = unit_map.get(unit)
-        if not normalized_unit:
-            return None
-
-        if isinstance(date_val, FHIRDate):
-            return self._add_to_date(date_val, amount, normalized_unit)
-        else:
-            return self._add_to_datetime(date_val, amount, normalized_unit)
-
-    def _add_to_date(self, date_val: FHIRDate, amount: int, unit: str) -> FHIRDate | None:
-        """Add a duration to a FHIRDate."""
-        year = date_val.year
-        month = date_val.month
-        day = date_val.day
-
-        if unit == "year":
-            year += amount
-        elif unit == "month":
-            if month is not None:
-                month += amount
-                while month > 12:
-                    month -= 12
-                    year += 1
-                while month < 1:
-                    month += 12
-                    year -= 1
-            else:
-                return None
-        elif unit == "week":
-            if day is not None and month is not None:
-                from datetime import date as py_date
-                from datetime import timedelta
-
-                d = py_date(year, month, day)
-                d += timedelta(weeks=amount)
-                return FHIRDate(year=d.year, month=d.month, day=d.day)
-            return None
-        elif unit == "day":
-            if day is not None and month is not None:
-                from datetime import date as py_date
-                from datetime import timedelta
-
-                d = py_date(year, month, day)
-                d += timedelta(days=amount)
-                return FHIRDate(year=d.year, month=d.month, day=d.day)
-            return None
-        else:
-            return None  # Time units not applicable to Date
-
-        return FHIRDate(year=year, month=month, day=day)
-
-    def _add_to_datetime(self, dt_val: FHIRDateTime, amount: int, unit: str) -> FHIRDateTime | None:
-        """Add a duration to a FHIRDateTime."""
-        from datetime import timedelta
-
-        year = dt_val.year
-        month = dt_val.month
-        day = dt_val.day
-        hour = dt_val.hour
-        minute = dt_val.minute
-        second = dt_val.second
-        millisecond = dt_val.millisecond
-
-        if unit == "year":
-            year += amount
-        elif unit == "month":
-            if month is not None:
-                month += amount
-                while month > 12:
-                    month -= 12
-                    year += 1
-                while month < 1:
-                    month += 12
-                    year -= 1
-            else:
-                return None
-        elif unit in ("week", "day", "hour", "minute", "second", "millisecond"):
-            if month is None or day is None:
-                return None
-            py_dt = dt_val.to_datetime()
-            if py_dt is None:
-                return None
-
-            if unit == "week":
-                py_dt += timedelta(weeks=amount)
-            elif unit == "day":
-                py_dt += timedelta(days=amount)
-            elif unit == "hour":
-                py_dt += timedelta(hours=amount)
-            elif unit == "minute":
-                py_dt += timedelta(minutes=amount)
-            elif unit == "second":
-                py_dt += timedelta(seconds=amount)
-            elif unit == "millisecond":
-                py_dt += timedelta(milliseconds=amount)
-
-            return FHIRDateTime(
-                year=py_dt.year,
-                month=py_dt.month,
-                day=py_dt.day,
-                hour=py_dt.hour if dt_val.hour is not None else None,
-                minute=py_dt.minute if dt_val.minute is not None else None,
-                second=py_dt.second if dt_val.second is not None else None,
-                millisecond=py_dt.microsecond // 1000 if dt_val.millisecond is not None else None,
-                tz_offset=dt_val.tz_offset,
-            )
-        else:
-            return None
-
-        return FHIRDateTime(
-            year=year,
-            month=month,
-            day=day,
-            hour=hour,
-            minute=minute,
-            second=second,
-            millisecond=millisecond,
-            tz_offset=dt_val.tz_offset,
-        )
+        answer = added(left[0], right[0], op)
+        return [] if answer is None else [answer]
 
     def visitUnionExpression(self, ctx: fhirpathParser.UnionExpressionContext) -> list[Any]:
         """Visit union expression (expr | expr)."""
         left = self._visit_child(ctx.expression(0)) or []
         right = self._visit_child(ctx.expression(1)) or []
 
-        # Union combines and removes duplicates
-        result = list(left)
-        for item in right:
-            if item not in result:
-                result.append(item)
-        return result
+        union: list[Any] = FunctionRegistry.call("union", self.ctx, left, right)
+        return union
 
     def visitInequalityExpression(self, ctx: fhirpathParser.InequalityExpressionContext) -> list[Any]:
         """Visit inequality expression (<, >, <=, >=)."""
@@ -637,24 +233,9 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
 
         op = _node_text(ctx.getChild(1))
 
-        if op == "in":
-            # left in right: true if all elements of left are in right
-            if not left:
-                return [True]
-            for item in left:
-                if item not in right:
-                    return [False]
-            return [True]
-        elif op == "contains":
-            # left contains right: true if all elements of right are in left
-            if not right:
-                return [True]
-            for item in right:
-                if item not in left:
-                    return [False]
-            return [True]
-
-        return []
+        wanted, among = (left, right) if op == "in" else (right, left)
+        require_single(wanted, op)
+        return [any(same_item(wanted[0], item) for item in among)] if wanted else []
 
     def visitAndExpression(self, ctx: fhirpathParser.AndExpressionContext) -> list[Any]:
         """Visit and expression."""
@@ -785,19 +366,25 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         """Visit date literal (@YYYY-MM-DD)."""
         text = ctx.getText()[1:]  # Remove @
         parsed = FHIRDate.parse(text)
-        return [parsed] if parsed else [text]
+        if parsed is None:
+            raise FHIRPathError(f"There is no date {ctx.getText()}")
+        return [parsed]
 
     def visitDateTimeLiteral(self, ctx: fhirpathParser.DateTimeLiteralContext) -> list[Any]:
         """Visit datetime literal (@YYYY-MM-DDThh:mm:ss)."""
         text = ctx.getText()[1:]  # Remove @
         parsed = FHIRDateTime.parse(text)
-        return [parsed] if parsed else [text]
+        if parsed is None:
+            raise FHIRPathError(f"There is no date and time {ctx.getText()}")
+        return [parsed]
 
     def visitTimeLiteral(self, ctx: fhirpathParser.TimeLiteralContext) -> list[Any]:
         """Visit time literal (@Thh:mm:ss)."""
         text = ctx.getText()[1:]  # Remove @
         parsed = FHIRTime.parse(text)
-        return [parsed] if parsed else [text]
+        if parsed is None:
+            raise FHIRPathError(f"There is no time {ctx.getText()}")
+        return [parsed]
 
     def visitQuantityLiteral(self, ctx: fhirpathParser.QuantityLiteralContext) -> list[Any]:
         """Visit quantity literal."""
@@ -806,39 +393,11 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
 
     def visitQuantity(self, ctx: fhirpathParser.QuantityContext) -> list[Any]:
         """Visit quantity."""
-        number = _node_text(ctx.NUMBER())
-        value = Decimal(number) if "." in number else int(number)
-
-        unit = ""
-        original_unit = None
-        if ctx.unit():
-            unit = _node_text(ctx.unit())
-            if unit.startswith("'") and unit.endswith("'"):
-                unit = unit[1:-1]
-            else:
-                # Convert calendar duration units to UCUM equivalents
-                # Note: year/month are NOT converted because they have variable lengths
-                # (calendar months/years differ from UCUM mo/a which are fixed averages)
-                # Only exact-duration units are converted:
-                calendar_to_ucum = {
-                    "week": "wk",
-                    "weeks": "wk",
-                    "day": "d",
-                    "days": "d",
-                    "hour": "h",
-                    "hours": "h",
-                    "minute": "min",
-                    "minutes": "min",
-                    "second": "s",
-                    "seconds": "s",
-                    "millisecond": "ms",
-                    "milliseconds": "ms",
-                }
-                if unit in calendar_to_ucum:
-                    original_unit = unit  # Preserve original calendar duration name
-                    unit = calendar_to_ucum[unit]
-
-        return [Quantity(value=Decimal(str(value)), unit=unit, original_unit=original_unit)]
+        amount = Decimal(_node_text(ctx.NUMBER()))
+        unit = _node_text(ctx.unit()) if ctx.unit() else ""
+        if unit in CALENDAR_WORDS:
+            return [calendar_quantity(amount, unit)]
+        return [Quantity(value=amount, unit=unit.strip("'"))]
 
     def visitExternalConstant(self, ctx: fhirpathParser.ExternalConstantContext) -> list[Any]:
         """Visit external constant (%name)."""
@@ -951,23 +510,19 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                                 ext = extension_data[i] if i < len(extension_data) else None
                                 if _is_primitive(v):
                                     # Wrap ALL FHIR primitives to mark them as FHIR values
-                                    result.append(
-                                        _PrimitiveWithExtension(v, ext or {}, member_name, resource_type, item)
-                                    )
+                                    result.append(FhirPrimitive(v, ext or {}, member_name, resource_type, item))
                                 else:
                                     result.append(v)
                         else:
                             for v in value:
                                 if _is_primitive(v):
-                                    result.append(_PrimitiveWithExtension(v, {}, member_name, resource_type, item))
+                                    result.append(FhirPrimitive(v, {}, member_name, resource_type, item))
                                 else:
                                     result.append(v)
                     else:
                         if _is_primitive(value):
                             # Wrap ALL FHIR primitives to mark them as FHIR values
-                            wrapped = _PrimitiveWithExtension(
-                                value, extension_data or {}, member_name, resource_type, item
-                            )
+                            wrapped = FhirPrimitive(value, extension_data or {}, member_name, resource_type, item)
                             result.append(wrapped)
                         else:
                             result.append(value)
@@ -982,21 +537,21 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                                 poly_value = item[key]
                                 # Mark the value with its FHIR type from the choice
                                 if isinstance(poly_value, dict):
-                                    poly_value["_fhir_type"] = suffix
-                                    result.append(poly_value)
+                                    result.append(ChoiceElement(poly_value, suffix))
                                 elif _is_primitive(poly_value):
                                     # Wrap primitive choice values with type info
                                     # Map suffix to lowercase FHIR type name
                                     fhir_type = suffix[0].lower() + suffix[1:]
-                                    wrapped = _PrimitiveWithExtension(
-                                        poly_value, {}, fhir_type, resource_type, item, key
-                                    )
+                                    wrapped = FhirPrimitive(poly_value, {}, fhir_type, resource_type, item, key)
                                     result.append(wrapped)
                                 elif isinstance(poly_value, list):
                                     result.extend(poly_value)
                                 else:
                                     result.append(poly_value)
                                 break  # Only one choice type can be present
+            elif isinstance(item, FhirPrimitive) and member_name in ("extension", "id"):
+                held = item.extension_data.get(member_name)
+                result.extend(held if isinstance(held, list) else [] if held is None else [held])
         return result
 
     # Functions that need full collection arguments (not just first element)
@@ -1089,11 +644,7 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
             return self._evaluate_exists(collection, args[0])
         elif func_name == "sort":
             if not args:
-                # Sort by natural ordering
-                try:
-                    return sorted(collection, key=lambda x: (x is None, x))
-                except TypeError:
-                    return collection
+                return sorted(collection, key=cmp_to_key(lambda left, right: compare(left, right) or 0))
             return self._evaluate_sort(collection, args)
         elif func_name == "iif":
             return self._evaluate_iif(collection, args)
@@ -1156,7 +707,7 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
         only items returned by the expression.
         """
         result = []
-        seen: set[int] = set()
+        seen: set[Any] = set()
         work_list = list(collection)
 
         while work_list:
@@ -1175,7 +726,7 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                 if new_items:
                     for new_item in new_items if isinstance(new_items, list) else [new_items]:
                         # Track uniqueness
-                        item_id = id(new_item) if isinstance(new_item, dict) else hash(str(new_item))
+                        item_id = id(new_item) if isinstance(new_item, dict) else equality_key(new_item)
                         if item_id not in seen:
                             seen.add(item_id)
                             result.append(new_item)
@@ -1250,15 +801,9 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                     descending = False
                     expr_to_eval = criteria_ctx
 
-                    # Check if it's a polarity expression
-                    text = _node_text(criteria_ctx)
-                    if text.startswith("-"):
-                        descending = True
-                        # Visit the inner expression (skip the unary minus)
-                        if hasattr(criteria_ctx, "expression"):
-                            children = list(criteria_ctx.getChildren())
-                            if len(children) > 1:
-                                expr_to_eval = children[1]
+                    if isinstance(criteria_ctx, fhirpathParser.PolarityExpressionContext):
+                        descending = _node_text(criteria_ctx.getChild(0)) == "-"
+                        expr_to_eval = criteria_ctx.expression()
 
                     # Note: sub_visitor.__init__ also pushes $this, so we need to pop it after
                     sub_visitor = FHIRPathEvaluatorVisitor(self.ctx, [item])
@@ -1275,9 +820,6 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
             finally:
                 self.ctx.pop_this()
                 self.ctx.pop_index()
-
-        # Sort using functools.cmp_to_key for proper multi-key descending support
-        import functools
 
         def compare_items(a: tuple[Any, list[tuple[Any, bool]]], b: tuple[Any, list[tuple[Any, bool]]]) -> int:
             """Compare two items by their sort keys."""
@@ -1297,31 +839,13 @@ class FHIRPathEvaluatorVisitor(fhirpathVisitor):
                 if b_is_none:
                     return 1  # b (empty) comes first, so a comes after
 
-                # Both have values, compare them
-                try:
-                    if val_a < val_b:
-                        cmp = -1
-                    elif val_a > val_b:
-                        cmp = 1
-                    else:
-                        cmp = 0
-                except TypeError:
-                    # Can't compare, treat as equal
-                    cmp = 0
-
-                if cmp != 0:
-                    # For descending, reverse the comparison
-                    return -cmp if desc else cmp
+                order = compare(val_a, val_b) or 0
+                if order != 0:
+                    return -order if desc else order
 
             return 0  # All keys equal
 
-        try:
-            sorted_items = sorted(items_with_keys, key=functools.cmp_to_key(compare_items))
-        except TypeError:
-            # Mixed types that can't be compared
-            return collection
-
-        return [item for item, _ in sorted_items]
+        return [item for item, _ in sorted(items_with_keys, key=cmp_to_key(compare_items))]
 
     def _evaluate_iif(self, collection: list[Any], args: list[ParserRuleContext]) -> list[Any]:
         """Evaluate iif(criterion, true-result [, otherwise-result]).

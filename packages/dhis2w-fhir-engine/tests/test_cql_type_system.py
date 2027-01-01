@@ -135,8 +135,9 @@ class TestIntervalMembership:
         assert interval.contains(value) is expected
         assert (value in interval) is expected
 
-    def test_null_value_is_never_contained(self) -> None:
-        assert make_interval(1, 10).contains(None) is False
+    def test_whether_null_is_contained_is_null(self) -> None:
+        assert make_interval(1, 10).contains(None) is None
+        assert None not in make_interval(1, 10)
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -255,9 +256,9 @@ class TestIntervalOverlapsBeforeAndAfter:
             (make_interval(1, 5), make_interval(1, 10), False),
             (make_interval(1, 5), make_interval(1, 10, low_closed=False), True),
             (make_interval(1, 5), make_interval(3, 10), True),
-            (make_interval(1, None), make_interval(3, 10), False),
+            (make_interval(1, None), make_interval(3, 10), True),
             (make_interval(1, 5), make_interval(3, None), True),
-            (make_interval(1, 20), make_interval(3, 10), False),
+            (make_interval(1, 20), make_interval(3, 10), True),
         ],
     )
     def test_overlaps_before(self, left: CQLInterval[Any], right: CQLInterval[Any], expected: bool) -> None:
@@ -267,9 +268,9 @@ class TestIntervalOverlapsBeforeAndAfter:
         ("left", "right", "expected"),
         [
             (make_interval(5, 10), make_interval(1, 2), False),
-            (make_interval(None, 10), make_interval(1, 5), False),
+            (make_interval(None, 10), make_interval(1, 5), True),
             (make_interval(3, 10), make_interval(None, 5), True),
-            (make_interval(1, 10), make_interval(3, 5), False),
+            (make_interval(1, 10), make_interval(3, 5), True),
             (make_interval(3, 10), make_interval(1, None), False),
             (make_interval(3, None), make_interval(1, 5), True),
             (make_interval(3, 4), make_interval(1, 5), False),
@@ -285,9 +286,14 @@ class TestIntervalOverlapsBeforeAndAfter:
 class TestIntervalSetOperations:
     """Interval union, intersect and except."""
 
-    def test_union_returns_none_when_a_bound_is_null(self) -> None:
-        assert make_interval(None, 5).union(make_interval(1, 10)) is None
-        assert make_interval(1, 5).union(make_interval(1, None)) is None
+    def test_union_returns_none_when_a_bound_is_unknown(self) -> None:
+        assert make_interval(None, 5, low_closed=False).union(make_interval(1, 10)) is None
+        assert make_interval(1, 5).union(make_interval(1, None, high_closed=False)) is None
+
+    def test_a_closed_null_bound_runs_to_the_end_of_the_type(self) -> None:
+        assert make_interval(None, 5).union(make_interval(1, 10)) == make_interval(None, 10)
+        assert make_interval(None, 5).intersect(make_interval(1, 10)) == make_interval(1, 5)
+        assert make_interval(None, 5).except_(make_interval(1, 10)) == make_interval(None, 0)
 
     def test_union_of_disjoint_intervals_is_none(self) -> None:
         assert make_interval(1, 2).union(make_interval(5, 10)) is None
@@ -309,8 +315,8 @@ class TestIntervalSetOperations:
         result = make_interval(1, 5).union(make_interval(5, 10, low_closed=False))
         assert result == make_interval(1, 10)
 
-    def test_intersect_returns_none_when_a_bound_is_null(self) -> None:
-        assert make_interval(None, 5).intersect(make_interval(1, 10)) is None
+    def test_intersect_returns_none_when_a_bound_is_unknown(self) -> None:
+        assert make_interval(None, 5, low_closed=False).intersect(make_interval(1, 10)) is None
 
     def test_intersect_of_disjoint_intervals_is_none(self) -> None:
         assert make_interval(1, 2).intersect(make_interval(5, 10)) is None
@@ -335,8 +341,8 @@ class TestIntervalSetOperations:
     def test_intersect(self, left: CQLInterval[Any], right: CQLInterval[Any], expected: CQLInterval[Any]) -> None:
         assert left.intersect(right) == expected
 
-    def test_except_returns_none_when_a_bound_is_null(self) -> None:
-        assert make_interval(None, 5).except_(make_interval(1, 10)) is None
+    def test_except_returns_none_when_a_bound_is_unknown(self) -> None:
+        assert make_interval(None, 5, low_closed=False).except_(make_interval(1, 10)) is None
 
     def test_except_of_disjoint_intervals_returns_a_copy_of_self(self) -> None:
         original = make_interval(1, 2)
@@ -359,36 +365,21 @@ class TestIntervalSetOperations:
     def test_except_with_a_shared_closed_low_bound_keeps_the_right_portion(self) -> None:
         assert make_interval(1, 10).except_(make_interval(1, 5)) == make_interval(5, 10, low_closed=False)
 
-    def test_except_returns_none_when_an_open_low_bound_makes_the_other_interior(self) -> None:
-        assert make_interval(1, 10, low_closed=False).except_(make_interval(1, 5)) is None
-
-    def test_except_returns_none_when_an_open_high_bound_makes_the_other_interior(self) -> None:
-        assert make_interval(1, 10, high_closed=False).except_(make_interval(3, 10)) is None
+    def test_except_leaves_what_an_open_bound_still_holds(self) -> None:
+        assert make_interval(1, 10, low_closed=False).except_(make_interval(1, 5)) == make_interval(6, 10)
+        assert make_interval(1, 10, high_closed=False).except_(make_interval(3, 10)) == make_interval(1, 2)
 
 
 class TestIntervalProperties:
     """Interval emptiness, width, start, end, equality, hashing and formatting."""
 
-    @pytest.mark.parametrize(
-        ("interval", "expected"),
-        [
-            (make_interval(1, 10), False),
-            (make_interval(5, 1), True),
-            (make_interval(5, 5), False),
-            (make_interval(5, 5, low_closed=False), True),
-            (make_interval(5, 5, high_closed=False), True),
-            (make_interval(None, 5), False),
-            (make_interval(1, None), False),
-        ],
-    )
-    def test_is_empty(self, interval: CQLInterval[Any], expected: bool) -> None:
-        assert interval.is_empty is expected
-
     def test_width_is_the_difference_of_the_bounds(self) -> None:
         assert make_interval(1, 10).width() == 9
 
-    @pytest.mark.parametrize("interval", [make_interval(None, 3), make_interval(3, None)])
-    def test_width_of_an_unbounded_interval_is_none(self, interval: CQLInterval[Any]) -> None:
+    @pytest.mark.parametrize(
+        "interval", [make_interval(None, 3, low_closed=False), make_interval(3, None, high_closed=False)]
+    )
+    def test_width_of_an_interval_with_an_unknown_bound_is_none(self, interval: CQLInterval[Any]) -> None:
         assert interval.width() is None
 
     def test_start_and_end_return_the_bounds(self) -> None:

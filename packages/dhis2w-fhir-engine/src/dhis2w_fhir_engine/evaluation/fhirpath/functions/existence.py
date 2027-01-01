@@ -4,6 +4,7 @@ from typing import Any
 
 from ...context import EvaluationContext
 from ...functions import FunctionRegistry
+from ..values import underlying_value
 
 
 @FunctionRegistry.register("exists")
@@ -43,10 +44,10 @@ def fn_all(ctx: EvaluationContext, collection: list[Any], criteria: Any = None) 
     # This function receives pre-evaluated boolean results
     if criteria is None:
         # No criteria means check if all items are truthy
-        return [all(bool(item) for item in collection)]
+        return [all(bool(underlying_value(item)) for item in collection)]
 
     # With criteria, we expect it to be evaluated per-item by visitor
-    return [all(bool(item) for item in collection)]
+    return [all(bool(underlying_value(item)) for item in collection)]
 
 
 @FunctionRegistry.register("allTrue")
@@ -54,13 +55,13 @@ def fn_all_true(ctx: EvaluationContext, collection: list[Any]) -> list[bool]:
     """Returns true if all elements are true."""
     if not collection:
         return [True]
-    return [all(item is True for item in collection)]
+    return [all(underlying_value(item) is True for item in collection)]
 
 
 @FunctionRegistry.register("anyTrue")
 def fn_any_true(ctx: EvaluationContext, collection: list[Any]) -> list[bool]:
     """Returns true if any element is true."""
-    return [any(item is True for item in collection)]
+    return [any(underlying_value(item) is True for item in collection)]
 
 
 @FunctionRegistry.register("allFalse")
@@ -68,26 +69,19 @@ def fn_all_false(ctx: EvaluationContext, collection: list[Any]) -> list[bool]:
     """Returns true if all elements are false."""
     if not collection:
         return [True]
-    return [all(item is False for item in collection)]
+    return [all(underlying_value(item) is False for item in collection)]
 
 
 @FunctionRegistry.register("anyFalse")
 def fn_any_false(ctx: EvaluationContext, collection: list[Any]) -> list[bool]:
     """Returns true if any element is false."""
-    return [any(item is False for item in collection)]
+    return [any(underlying_value(item) is False for item in collection)]
 
 
 @FunctionRegistry.register("hasValue")
 def fn_has_value(ctx: EvaluationContext, collection: list[Any]) -> list[bool]:
     """Returns true if the input has a value (is not empty and not null)."""
-    # Import here to avoid circular imports
-    from ..visitor import _PrimitiveWithExtension
-
     if not collection:
         return [False]
 
-    item = collection[0]
-    # Handle primitives with extensions - check the underlying value
-    if isinstance(item, _PrimitiveWithExtension):
-        return [item.value is not None]
-    return [item is not None]
+    return [underlying_value(collection[0]) is not None]

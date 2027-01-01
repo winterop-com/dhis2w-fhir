@@ -200,9 +200,8 @@ class TestToQuantityAndConcept:
         assert result.unit == "mg"
         assert result.value == Decimal("1000.0")
 
-    def test_convert_quantity_keeps_the_value_when_the_units_are_unknown(self) -> None:
-        result = conversion._convert_quantity([Quantity(value=Decimal("1"), unit="g"), "zzz"])
-        assert result == Quantity(value=Decimal("1"), unit="zzz")
+    def test_convert_quantity_to_a_unit_it_cannot_be_given_in_is_null(self) -> None:
+        assert conversion._convert_quantity([Quantity(value=Decimal("1"), unit="g"), "zzz"]) is None
 
     @pytest.mark.parametrize(
         "arguments",
@@ -573,11 +572,11 @@ class TestTypeExtremes:
         [
             ("Integer", -(2**63)),
             ("int", -(2**63)),
-            ("Decimal", Decimal("-99999999999999999999999999.99999999")),
+            ("Decimal", Decimal("-9999999999999999999999999999.99999999")),
             ("Date", FHIRDate(year=1, month=1, day=1)),
             ("DateTime", FHIRDateTime(year=1, month=1, day=1, hour=0, minute=0, second=0, millisecond=0)),
             ("Time", FHIRTime(hour=0, minute=0, second=0, millisecond=0)),
-            ("Quantity", Quantity(value=Decimal("-99999999999999999999999999.99999999"), unit="1")),
+            ("Quantity", Quantity(value=Decimal("-9999999999999999999999999999.99999999"), unit="1")),
         ],
     )
     def test_min_value(self, type_name: str, expected: Any) -> None:
@@ -588,14 +587,14 @@ class TestTypeExtremes:
         [
             ("Integer", 2**63 - 1),
             ("int", 2**63 - 1),
-            ("Decimal", Decimal("99999999999999999999999999.99999999")),
+            ("Decimal", Decimal("9999999999999999999999999999.99999999")),
             ("Date", FHIRDate(year=9999, month=12, day=31)),
             (
                 "DateTime",
                 FHIRDateTime(year=9999, month=12, day=31, hour=23, minute=59, second=59, millisecond=999),
             ),
             ("Time", FHIRTime(hour=23, minute=59, second=59, millisecond=999)),
-            ("Quantity", Quantity(value=Decimal("99999999999999999999999999.99999999"), unit="1")),
+            ("Quantity", Quantity(value=Decimal("9999999999999999999999999999.99999999"), unit="1")),
         ],
     )
     def test_max_value(self, type_name: str, expected: Any) -> None:
@@ -723,7 +722,7 @@ class TestAggregateStatistics:
         assert aggregate._geometric_mean(arguments) is None
 
     def test_population_variance(self) -> None:
-        assert aggregate._population_variance([[1, 2, 3]]) == pytest.approx(2 / 3)
+        assert float(aggregate._population_variance([[1, 2, 3]]) or 0) == pytest.approx(2 / 3)
 
     @pytest.mark.parametrize("arguments", [[], ["not a list"], [[]], [[None]]])
     def test_population_variance_yields_null(self, arguments: list[Any]) -> None:
@@ -737,7 +736,7 @@ class TestAggregateStatistics:
         assert aggregate._variance(arguments) is None
 
     def test_population_standard_deviation(self) -> None:
-        assert aggregate._population_stddev([[1, 2, 3]]) == pytest.approx(math.sqrt(2 / 3))
+        assert float(aggregate._population_stddev([[1, 2, 3]]) or 0) == pytest.approx(math.sqrt(2 / 3))
 
     def test_population_standard_deviation_yields_null_for_an_empty_list(self) -> None:
         assert aggregate._population_stddev([[]]) is None
@@ -762,8 +761,8 @@ class TestAggregateStatistics:
     def test_mode_returns_the_single_most_frequent_value(self) -> None:
         assert aggregate._mode([[1, 1, 2]]) == 1
 
-    def test_mode_returns_every_tied_value(self) -> None:
-        assert aggregate._mode([[1, 2]]) == [1, 2]
+    def test_mode_returns_the_first_of_tied_values(self) -> None:
+        assert aggregate._mode([[1, 2]]) == 1
 
     @pytest.mark.parametrize("arguments", [[], ["not a list"], [[]], [[None]]])
     def test_mode_yields_null(self, arguments: list[Any]) -> None:

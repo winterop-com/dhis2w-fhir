@@ -13,7 +13,7 @@ from ...binding import FhirVersionBinding, resolve_binding
 from ...generated.cql.cqlLexer import cqlLexer
 from ...generated.cql.cqlParser import cqlParser
 from ...ingest import ResourceInput
-from ..exceptions import CQLError
+from ..exceptions import CQLError, FHIRPathError
 from ..parsing import ThrowingErrorListener, require_end_of_input
 from .context import CQLContext, DataSource
 from .library import CQLLibrary, LibraryManager
@@ -35,6 +35,22 @@ class CQLErrorListener(ThrowingErrorListener):
     """ANTLR error listener that raises CQLError."""
 
     error_type = CQLError
+
+
+def _answer(visitor: CQLEvaluatorVisitor, tree: Any) -> Any:
+    """Evaluate an expression, naming as a CQL error whatever stops it.
+
+    An operator given values it is not defined for fails in the arithmetic under it, and the caller asked a
+    question in CQL, so the answer is an error in CQL.
+    """
+    try:
+        return visitor.visit(tree)
+    except FHIRPathError:
+        raise
+    except RecursionError as error:
+        raise CQLError("The expression is nested too deeply to evaluate") from error
+    except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError) as error:
+        raise CQLError(f"The expression cannot be evaluated: {error}") from error
 
 
 class CQLEvaluator:
@@ -169,6 +185,7 @@ class CQLEvaluator:
             library_manager=self._library_manager,
             data_source=self._data_source,
             plugin_registry=self._plugin_registry,
+            fhir_binding=self._fhir_binding,
         )
         visitor = CQLEvaluatorVisitor(context)
 
@@ -200,6 +217,7 @@ class CQLEvaluator:
                 library_manager=self._library_manager,
                 data_source=self._data_source,
                 plugin_registry=self._plugin_registry,
+                fhir_binding=self._fhir_binding,
             )
             visitor = CQLEvaluatorVisitor(context)
 
@@ -266,6 +284,7 @@ class CQLEvaluator:
             library_manager=self._library_manager,
             data_source=self._data_source,
             plugin_registry=self._plugin_registry,
+            fhir_binding=self._fhir_binding,
         )
 
         # Set parameters
@@ -277,7 +296,7 @@ class CQLEvaluator:
         visitor = CQLEvaluatorVisitor(context)
         visitor._library = lib
 
-        return visitor.visit(definition.expression_tree)
+        return _answer(visitor, definition.expression_tree)
 
     def evaluate_expression(
         self,
@@ -309,6 +328,7 @@ class CQLEvaluator:
             library_manager=self._library_manager,
             data_source=self._data_source,
             plugin_registry=self._plugin_registry,
+            fhir_binding=self._fhir_binding,
         )
 
         # Set parameters
@@ -320,7 +340,7 @@ class CQLEvaluator:
         if lib:
             visitor._library = lib
 
-        return visitor.visit(tree)
+        return _answer(visitor, tree)
 
     def evaluate_all_definitions(
         self,
@@ -354,6 +374,7 @@ class CQLEvaluator:
             library_manager=self._library_manager,
             data_source=self._data_source,
             plugin_registry=self._plugin_registry,
+            fhir_binding=self._fhir_binding,
         )
 
         # Set parameters
@@ -367,7 +388,7 @@ class CQLEvaluator:
         for name, definition in lib.definitions.items():
             if definition.expression_tree:
                 try:
-                    results[name] = visitor.visit(definition.expression_tree)
+                    results[name] = _answer(visitor, definition.expression_tree)
                 except Exception as e:
                     results[name] = CQLError(f"Error evaluating {name}: {e}")
 

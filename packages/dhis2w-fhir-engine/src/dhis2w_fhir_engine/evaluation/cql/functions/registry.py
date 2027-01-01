@@ -8,6 +8,8 @@ with their names (case-insensitive).
 from collections.abc import Callable
 from typing import Any
 
+from dhis2w_fhir_engine.evaluation.exceptions import CQLError
+
 # Function signature: (args: list[Any]) -> Any
 FunctionImpl = Callable[[list[Any]], Any]
 
@@ -145,7 +147,7 @@ def _message(args: list[Any]) -> Any:
     # If condition is true and severity is 'Error', raise an exception
     if condition is True and severity == "Error":
         error_msg = f"CQL Error [{code}]: {message}" if code and message else str(message or "CQL Error")
-        raise RuntimeError(error_msg)
+        raise CQLError(error_msg)
 
     # For other severities (Message, Warning, Trace), just return the source
     # In a full implementation, we would emit the message to a message handler

@@ -244,6 +244,35 @@ def test_an_invariant_without_an_answer_is_left_undecided() -> None:
     assert any("a-2 could not be evaluated" in note for note in report.unchecked)
 
 
+@pytest.mark.parametrize(
+    ("reference", "conforms"),
+    [
+        ({"display": "Dr Adams"}, True),
+        ({"reference": "Practitioner/1"}, True),
+        ({"reference": "#adams"}, True),
+        ({"reference": "#nobody"}, False),
+    ],
+)
+def test_only_a_local_reference_needs_a_contained_resource(reference: dict[str, str], conforms: bool) -> None:
+    """R4's ref-1 is decided for every reference, one that only displays a name included."""
+    registry = ProfileRegistry()
+    rule = _invariant(
+        "ref-1",
+        "reference.startsWith('#').not() or "
+        "(reference.substring(1).trace('url') in %rootResource.contained.id.trace('ids'))",
+    )
+    element = _element("Patient.managingOrganization", "Reference", constraint=[rule])
+    registry.add(_definition(CHILD, "Patient", element))
+    patient = {
+        "resourceType": "Patient",
+        "contained": [{"resourceType": "Organization", "id": "adams", "name": "Adams"}],
+        "managingOrganization": reference,
+    }
+    report = registry.check(patient, CHILD)
+    assert not any("ref-1" in note for note in report.unchecked)
+    assert any("ref-1" in issue.message for issue in report.issues) is not conforms
+
+
 def test_checking_leaves_the_document_alone(registry: ProfileRegistry) -> None:
     """The evaluator marks the choice elements it reads, and does so on a copy."""
     document = deepcopy(VALID)

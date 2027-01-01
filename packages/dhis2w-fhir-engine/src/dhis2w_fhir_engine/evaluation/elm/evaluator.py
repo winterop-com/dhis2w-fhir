@@ -6,6 +6,7 @@ ELM (Expression Logical Model) JSON libraries.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +14,16 @@ from dhis2w_fhir_engine.evaluation.cql.context import CQLContext, DataSource
 from dhis2w_fhir_engine.evaluation.cql.library import LibraryManager
 from dhis2w_fhir_engine.evaluation.elm.exceptions import ELMExecutionError, ELMReferenceError, ELMValidationError
 from dhis2w_fhir_engine.evaluation.elm.loader import ELMLoader
-from dhis2w_fhir_engine.evaluation.elm.models.library import ELMDefinition, ELMFunctionDef, ELMLibrary
+from dhis2w_fhir_engine.evaluation.elm.models.library import ELMDefinition, ELMFunctionDef, ELMInclude, ELMLibrary
+from dhis2w_fhir_engine.evaluation.elm.serializer import ELMSerializer
 from dhis2w_fhir_engine.evaluation.elm.visitor import ELMExpressionVisitor
 from dhis2w_fhir_engine.ingest import ResourceInput
+
+
+@lru_cache(maxsize=8)
+def _exported(source: str) -> ELMLibrary:
+    """Return the ELM of a CQL library that ships with a FHIR binding."""
+    return ELMSerializer().serialize_to_model(source)
 
 
 class ELMEvaluator:
@@ -147,6 +155,17 @@ class ELMEvaluator:
         """
         return self.load(Path(path))
 
+    def _included(self, include: ELMInclude) -> ELMLibrary | None:
+        """Return the library an include names: one that is loaded, or one that ships with the FHIR binding."""
+        for library in self._elm_libraries.values():
+            identifier = library.identifier
+            if identifier.id == include.path and include.version in (None, identifier.version):
+                return library
+        for builtin in CQLContext(data_source=self._data_source).fhir_binding.builtin_libraries:
+            if builtin.name == include.path and include.version in (None, builtin.version):
+                return _exported(builtin.source)
+        return None
+
     def get_elm_library(self, name: str, version: str | None = None) -> ELMLibrary | None:
         """Get a loaded ELM library by name.
 
@@ -239,7 +258,7 @@ class ELMEvaluator:
             if param.default is not None:
                 # Evaluate default value
                 visitor = ELMExpressionVisitor(context)
-                visitor.set_library(library)
+                visitor.set_library(library, self._included)
                 default_value = visitor.evaluate(param.default)
                 context.set_parameter(param.name, default_value)
 
@@ -250,7 +269,7 @@ class ELMEvaluator:
 
         # Evaluate
         visitor = ELMExpressionVisitor(context)
-        visitor.set_library(library)
+        visitor.set_library(library, self._included)
 
         # The expression is stored as a dict in the model
         expression = definition.expression
@@ -310,7 +329,7 @@ class ELMEvaluator:
         # Evaluate
         try:
             visitor = ELMExpressionVisitor(context)
-            visitor.set_library(library)
+            visitor.set_library(library, self._included)
 
             expression = func.expression
             if hasattr(expression, "model_dump"):

@@ -4,32 +4,10 @@ from typing import Any
 
 from ...context import EvaluationContext
 from ...functions import FunctionRegistry
+from ..values import ChoiceElement, FhirPrimitive
 
-# Minimal FHIR element type mapping for common elements
-# Maps (ResourceType, ElementName) -> FHIRPath type
-# This enables is()/as()/ofType() to work with FHIR types like code, uri, etc.
-_FHIR_ELEMENT_TYPES: dict[tuple[str | None, str], str] = {
-    # Patient elements
-    ("Patient", "gender"): "code",
-    ("Patient", "language"): "code",
-    ("Patient", "birthDate"): "date",
-    ("Patient", "active"): "boolean",
-    # Questionnaire elements
-    ("Questionnaire", "url"): "uri",
-    ("Questionnaire", "version"): "string",
-    ("Questionnaire", "name"): "string",
-    ("Questionnaire", "status"): "code",
-    # Observation elements
-    ("Observation", "status"): "code",
-    ("Observation", "effectiveDateTime"): "dateTime",
-    # ValueSet elements
-    ("ValueSet", "url"): "uri",
-    ("ValueSet", "version"): "string",
-    ("ValueSet", "name"): "string",
-    ("ValueSet", "status"): "code",
-    # Common reference element
-    (None, "reference"): "string",  # Reference.reference is a string
-}
+#: The resource types that are not a DomainResource, in every FHIR version.
+_PLAIN_RESOURCES = frozenset({"Binary", "Bundle", "Parameters"})
 
 # Note: where() is handled specially in the visitor because it needs
 # to evaluate the criteria expression for each item with $this bound.
@@ -76,7 +54,7 @@ def _is_type(item: Any, type_name: str, allow_subtype: bool = True) -> bool:
     - System types: PascalCase (Boolean, Integer, String, etc.)
 
     Literals are System types, FHIR resource values are FHIR types.
-    We use _PrimitiveWithExtension wrapper to identify FHIR values.
+    We use FhirPrimitive wrapper to identify FHIR values.
 
     Args:
         item: The value to check
@@ -88,18 +66,16 @@ def _is_type(item: Any, type_name: str, allow_subtype: bool = True) -> bool:
     from decimal import Decimal as PyDecimal
 
     from ...types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
-    from ..visitor import _PrimitiveWithExtension
 
     # Check if this is a FHIR value (wrapped primitive or from resource)
-    is_fhir_value = isinstance(item, _PrimitiveWithExtension)
+    is_fhir_value = isinstance(item, FhirPrimitive)
     element_name = None
     resource_type = None
-    choice_type = None
+    declared_type = None
     if is_fhir_value:
         element_name = item.element_name
         resource_type = item.resource_type
-        # A choice element is known by its type, `dateTime`, and not by the key it sits under, `effectiveDateTime`
-        choice_type = element_name if item.member_name != element_name else None
+        declared_type = item.declared_type
         item = item.value  # Unwrap for type checking
 
     # Parse namespace prefix
@@ -166,7 +142,7 @@ def _is_type(item: Any, type_name: str, allow_subtype: bool = True) -> bool:
         # Check if we have FHIR element metadata that says this is a string subtype
         if is_fhir_value and element_name and not allow_subtype:
             # Look up the element type from our mapping
-            element_type = choice_type or _FHIR_ELEMENT_TYPES.get((resource_type, element_name))
+            element_type = declared_type
             if element_type and element_type != "string":
                 # This is a string subtype (code, uri, etc.), not a plain string
                 # For exact type matching (as/ofType), return False
@@ -178,9 +154,7 @@ def _is_type(item: Any, type_name: str, allow_subtype: bool = True) -> bool:
     if type_name in ("date", "dateTime", "instant", "time"):
         if namespace == "System" or not element_name:
             return False
-        return isinstance(item, str) and type_name == (
-            choice_type or _FHIR_ELEMENT_TYPES.get((resource_type, element_name))
-        )
+        return isinstance(item, str) and type_name == (declared_type)
 
     # Handle FHIR string-based element types (subtypes of string)
     if type_name in ("code", "id", "uri", "url", "canonical", "oid", "uuid", "markdown", "xhtml", "base64Binary"):
@@ -188,10 +162,7 @@ def _is_type(item: Any, type_name: str, allow_subtype: bool = True) -> bool:
             return False  # These are FHIR types, not System types
         # Check if we have FHIR element metadata
         if is_fhir_value and element_name and isinstance(item, str):
-            # First try to look up the element type from our mapping (for regular fields)
-            actual_type = _FHIR_ELEMENT_TYPES.get((resource_type, element_name))
-            if not actual_type:
-                actual_type = _FHIR_ELEMENT_TYPES.get((None, element_name))
+            actual_type = declared_type
 
             # If not in mapping, check if element_name is a choice type suffix (e.g., "uuid" from valueUuid)
             if not actual_type and element_name in (
@@ -235,9 +206,12 @@ def _is_type(item: Any, type_name: str, allow_subtype: bool = True) -> bool:
     if type_name == "Resource":
         return isinstance(item, dict) and "resourceType" in item
 
+    if type_name == "DomainResource":
+        return isinstance(item, dict) and item.get("resourceType", "Binary") not in _PLAIN_RESOURCES
+
     if isinstance(item, dict):
-        # Check _fhir_type metadata from polymorphic (choice) types
-        fhir_type = item.get("_fhir_type")
+        # A choice element says which of its types it was written as
+        fhir_type = item.fhir_type if isinstance(item, ChoiceElement) else None
         if fhir_type:
             # Direct match with the polymorphic type suffix
             if fhir_type == type_name:
@@ -295,10 +269,10 @@ def _get_type_info(item: Any) -> tuple[str, str]:
     from decimal import Decimal as PyDecimal
 
     from ...types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
-    from ..visitor import _PrimitiveWithExtension
 
     # Check if this is a wrapped FHIR primitive (from a resource)
-    is_fhir_element = isinstance(item, _PrimitiveWithExtension)
+    is_fhir_element = isinstance(item, FhirPrimitive)
+    declared = item.declared_type if is_fhir_element else None
     if is_fhir_element:
         item = item.value
 
@@ -322,7 +296,7 @@ def _get_type_info(item: Any) -> tuple[str, str]:
         return ("System", "Decimal")
     elif isinstance(item, str):
         if is_fhir_element:
-            return ("FHIR", "string")
+            return ("FHIR", declared or "string")
         return ("System", "String")
     elif isinstance(item, Quantity):
         return ("System", "Quantity")
@@ -330,7 +304,7 @@ def _get_type_info(item: Any) -> tuple[str, str]:
         resource_type = item.get("resourceType")
         if resource_type:
             return ("FHIR", resource_type)
-        return ("FHIR", "Element")
+        return ("FHIR", item.fhir_type if isinstance(item, ChoiceElement) else "Element")
     return ("System", "Any")
 
 
@@ -342,16 +316,8 @@ def _get_type_name(item: Any) -> str:
 
 @FunctionRegistry.register("type")
 def fn_type(ctx: EvaluationContext, collection: list[Any]) -> list[dict[str, str]]:
-    """Returns the type of the input as a type specifier.
-
-    Returns a collection of type information for each element.
-    """
-    if not collection:
-        return []
-    item = collection[0]
-    namespace, type_name = _get_type_info(item)
-    # Return as a type specifier structure
-    return [{"namespace": namespace, "name": type_name}]
+    """Returns the type of each item, as its namespace and its name."""
+    return [{"namespace": namespace, "name": name} for namespace, name in map(_get_type_info, collection)]
 
 
 @FunctionRegistry.register("is")

@@ -386,9 +386,9 @@ class TestSortClause:
     def test_sort_descending_puts_nulls_last(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("({3, 1, null, 2}) N return N sort desc") == [3, 2, 1, None]
 
-    def test_sort_leaves_unorderable_values_alone(self, evaluator: CQLEvaluator) -> None:
-        result = evaluator.evaluate_expression("({Tuple { a: 2 }, Tuple { a: 1 }}) T return T sort asc")
-        assert result == [CQLTuple(elements={"a": 2}), CQLTuple(elements={"a": 1})]
+    def test_sorting_values_with_no_order_between_them_is_an_error(self, evaluator: CQLEvaluator) -> None:
+        with pytest.raises(CQLError):
+            evaluator.evaluate_expression("({Tuple { a: 2 }, Tuple { a: 1 }}) T return T sort asc")
 
     def test_sort_by_a_constant_key_keeps_the_source_order(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("({3, 1, 2}) N return N sort by 5") == [3, 1, 2]
@@ -594,7 +594,7 @@ define ByCode: [Condition: Headache]
 define ByExplicitPath: [Observation: code in Diabetes]
 define Immunizations: [Immunization]
 define MedicationRequests: [MedicationRequest]
-define UnmappedType: [Basic]
+define Basics: [Basic]
 """
 
 
@@ -661,8 +661,8 @@ class TestRetrieve:
         ("definition_name", "resource_type", "code_path"),
         [
             ("Immunizations", "Immunization", "vaccineCode"),
-            ("MedicationRequests", "MedicationRequest", "medication.concept"),
-            ("UnmappedType", "Basic", None),
+            ("MedicationRequests", "MedicationRequest", "medication"),
+            ("Basics", "Basic", "code"),
         ],
     )
     def test_default_code_path_per_resource_type(

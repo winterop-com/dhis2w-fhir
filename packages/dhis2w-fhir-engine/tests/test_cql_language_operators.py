@@ -80,12 +80,14 @@ class TestSelectors:
 
     def test_instance_selector_records_type_name(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("FHIR.Patient { id: 'p1' }") == {
-            "resourceType": "FHIR.Patient",
+            "resourceType": "Patient",
             "id": "p1",
         }
 
     def test_instance_selector_evaluates_element_expressions(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("Quantity { value: 2 + 3 }") == {"resourceType": "Quantity", "value": 5}
+        assert evaluator.evaluate_expression("Quantity { value: 2 + 3, unit: 'mg' }") == Quantity(
+            value=Decimal(5), unit="mg"
+        )
 
 
 class TestIntervalSelectorBounds:
@@ -112,14 +114,16 @@ class TestQuantityArithmetic:
     def test_add_same_unit(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("5 'mg' + 3 'mg'") == Quantity(value=Decimal("8"), unit="mg")
 
-    def test_add_mismatched_units_is_null(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("5 'mg' + 3 'g'") is None
+    def test_add_converts_to_the_finer_unit(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("5 'mg' + 3 'g'") == Quantity(value=Decimal(3005), unit="mg")
+        assert evaluator.evaluate_expression("5 'mg' + 3 's'") is None
 
     def test_subtract_same_unit(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("5 'mg' - 3 'mg'") == Quantity(value=Decimal("2"), unit="mg")
 
-    def test_subtract_mismatched_units_is_null(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("5 'mg' - 3 'g'") is None
+    def test_subtract_converts_to_the_finer_unit(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("3 'g' - 5 'mg'") == Quantity(value=Decimal(2995), unit="mg")
+        assert evaluator.evaluate_expression("3 'g' - 5 's'") is None
 
     def test_multiply_quantity_by_number(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("5 'mg' * 2") == Quantity(value=Decimal("10"), unit="mg")
@@ -226,8 +230,9 @@ class TestDateArithmetic:
     def test_datetime_plus_duration(self, evaluator: CQLEvaluator, expression: str, expected: Any) -> None:
         assert evaluator.evaluate_expression(expression) == expected
 
-    def test_month_on_year_only_date_is_null(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("@2020 + 1 month") is None
+    def test_a_month_on_a_year_only_date_is_counted_from_its_beginning(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("@2020 + 1 month") == FHIRDate(year=2020)
+        assert evaluator.evaluate_expression("@2020 + 13 months") == FHIRDate(year=2021)
 
     def test_time_plus_duration(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("@T10:00:00 + 1 hour") == FHIRTime(hour=11, minute=0, second=0)
@@ -296,14 +301,14 @@ class TestIntervalBuiltins:
     def test_accessor_on_non_interval_is_null(self, evaluator: CQLEvaluator, expression: str) -> None:
         assert evaluator.evaluate_expression(expression) is None
 
-    def test_size_of_open_interval_drops_the_closed_bonus(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("Size(Interval(1, 10))") == 9
+    def test_size_of_an_open_interval_counts_the_points_between_its_bounds(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("Size(Interval(1, 10))") == 8
 
     def test_point_from_function_on_unit_interval(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("PointFrom(Interval[3, 3])") == 3
 
-    def test_point_from_function_on_scalar_returns_the_scalar(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("PointFrom(5)") == 5
+    def test_point_from_function_on_a_point_is_null(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("PointFrom(5)") is None
 
     def test_collapse_function_merges_overlapping_intervals(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("Collapse({Interval[1, 3], Interval[2, 5]})")
@@ -366,7 +371,9 @@ class TestKeywordIntervalOperators:
         assert evaluator.evaluate_expression("expand Interval[1, 5]") == [1, 2, 3, 4, 5]
 
     def test_expand_keyword_on_list_of_intervals(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("expand {Interval[1, 3]}") == [1, 2, 3]
+        assert evaluator.evaluate_expression("expand {Interval[1, 3]}") == [
+            CQLInterval(low=number, high=number) for number in (1, 2, 3)
+        ]
 
     def test_expand_keyword_on_non_interval_is_empty(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("expand 5") == []
@@ -374,16 +381,16 @@ class TestKeywordIntervalOperators:
     def test_expand_date_interval_per_month(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("expand Interval[@2020-01-01, @2020-03-01] per month")
         assert result == [
-            CQLInterval(low=FHIRDate(year=2020, month=1, day=1), high=FHIRDate(year=2020, month=1, day=31)),
-            CQLInterval(low=FHIRDate(year=2020, month=2, day=1), high=FHIRDate(year=2020, month=2, day=29)),
-            CQLInterval(low=FHIRDate(year=2020, month=3, day=1), high=FHIRDate(year=2020, month=3, day=1)),
+            FHIRDate(year=2020, month=1),
+            FHIRDate(year=2020, month=2),
+            FHIRDate(year=2020, month=3),
         ]
 
     def test_expand_list_of_date_intervals_per_month(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("expand {Interval[@2020-01-01, @2020-02-01]} per month")
         assert result == [
-            CQLInterval(low=FHIRDate(year=2020, month=1, day=1), high=FHIRDate(year=2020, month=1, day=31)),
-            CQLInterval(low=FHIRDate(year=2020, month=2, day=1), high=FHIRDate(year=2020, month=2, day=1)),
+            CQLInterval(low=FHIRDate(year=2020, month=1), high=FHIRDate(year=2020, month=1)),
+            CQLInterval(low=FHIRDate(year=2020, month=2), high=FHIRDate(year=2020, month=2)),
         ]
 
 
@@ -428,7 +435,7 @@ SUCCESSOR_CASES: list[tuple[str, Any]] = [
     ("successor of @2020-01-31", FHIRDate(year=2020, month=2, day=1)),
     (
         "successor of @2020-01-01T10:00:00",
-        FHIRDateTime(year=2020, month=1, day=1, hour=10, minute=0, second=0, millisecond=1),
+        FHIRDateTime(year=2020, month=1, day=1, hour=10, minute=0, second=1),
     ),
     ("successor of @2020-01-01T", FHIRDateTime(year=2020, month=1, day=2)),
     ("successor of @T10:00:00.000", FHIRTime(hour=10, minute=0, second=0, millisecond=1)),
@@ -498,7 +505,10 @@ class TestConvert:
         assert evaluator.evaluate_expression("convert 5 to 'mg'") == Quantity(value=Decimal("5"), unit="mg")
 
     def test_convert_quantity_to_unit(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("convert 5 'g' to 'mg'") == Quantity(value=Decimal("5"), unit="mg")
+        assert evaluator.evaluate_expression("convert 5 'g' to 'mg'") == Quantity(value=Decimal("5000"), unit="mg")
+
+    def test_convert_quantity_to_a_unit_of_something_else_is_null(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("convert 5 'g' to 'mL'") is None
 
 
 DURATION_CASES: list[tuple[str, int]] = [
@@ -596,33 +606,24 @@ class TestTypeTestingAndCasting:
     def test_is_type(self, evaluator: CQLEvaluator, expression: str, expected: bool) -> None:
         assert evaluator.evaluate_expression(expression) is expected
 
-    def test_as_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("1 as String") == "1"
-
-    def test_as_integer_from_numeric_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("'42' as Integer") == 42
-
-    def test_as_integer_from_non_numeric_string_is_null(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("'x' as Integer") is None
-
-    def test_as_decimal_from_numeric_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("'2.5' as Decimal") == Decimal("2.5")
-
-    @pytest.mark.parametrize("expression", ["'x' as Decimal", "'1.2.3' as Decimal", "cast 'x' as Decimal"])
-    def test_as_decimal_from_a_string_that_is_no_decimal_is_null(
-        self, evaluator: CQLEvaluator, expression: str
-    ) -> None:
-        """A cast that cannot be made answers null; it does not leak the decimal module's own error."""
+    @pytest.mark.parametrize(
+        "expression",
+        ["1 as String", "'42' as Integer", "'2.5' as Decimal", "'x' as Decimal", "'true' as Boolean", "1 as Quantity"],
+    )
+    def test_as_a_type_the_value_is_not_of_is_null(self, evaluator: CQLEvaluator, expression: str) -> None:
+        """`as` asks for a value as the type it has; `convert` is what makes one of another type."""
         assert evaluator.evaluate_expression(expression) is None
+
+    @pytest.mark.parametrize("expression", ["cast 1 as String", "cast '42' as Integer", "cast 'x' as Decimal"])
+    def test_cast_as_a_type_the_value_is_not_of_is_an_error(self, evaluator: CQLEvaluator, expression: str) -> None:
+        with pytest.raises(CQLError, match="not of type"):
+            evaluator.evaluate_expression(expression)
 
     @pytest.mark.parametrize("expression", ["ToDecimal('x')", "ToDecimal('1.2.3')"])
     def test_to_decimal_from_a_string_that_is_no_decimal_is_null(
         self, evaluator: CQLEvaluator, expression: str
     ) -> None:
         assert evaluator.evaluate_expression(expression) is None
-
-    def test_as_boolean_from_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("'true' as Boolean") is True
 
     def test_as_boolean_from_boolean(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("true as Boolean") is True
@@ -632,12 +633,6 @@ class TestTypeTestingAndCasting:
 
     def test_as_null_is_null(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("null as String") is None
-
-    def test_cast_as_string(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("cast 1 as String") == "1"
-
-    def test_cast_as_integer(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("cast '42' as Integer") == 42
 
     def test_cast_null_is_null(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("cast null as Integer") is None
@@ -853,8 +848,9 @@ class TestClinicalAgeFunctions:
             "CalculateAgeInDays(@2000-01-01)",
         ],
     )
-    def test_calculate_age_needs_two_arguments(self, evaluator: CQLEvaluator, expression: str) -> None:
-        assert evaluator.evaluate_expression(expression) is None
+    def test_calculate_age_without_a_date_is_the_age_today(self, evaluator: CQLEvaluator, expression: str) -> None:
+        at_today = expression.replace("(@2000-01-01)", "At(@2000-01-01, Today())")
+        assert evaluator.evaluate_expression(f"{expression} = {at_today}") is True
 
     def test_date_diff_counts_days(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("DateDiff(@2020-01-01, @2020-01-11)") == 10
@@ -967,7 +963,7 @@ QUANTITY_OFFSET_TIMING_CASES: list[tuple[str, bool]] = [
     ("Interval[@2020-01-02, @2020-01-05] starts 1 day or less on or after day of @2020-01-01", True),
     ("Interval[@2020-01-02, @2020-01-05] starts 1 day or more on or after day of @2020-01-01", True),
     ("Interval[@2020-01-02, @2020-01-05] ends 1 day or less on or before day of @2020-01-06", True),
-    ("Interval[@2020-01-02, @2020-01-05] starts before day of @2020-01-05", False),
+    ("Interval[@2020-01-02, @2020-01-05] starts before day of @2020-01-05", True),
 ]
 
 
@@ -984,22 +980,18 @@ class TestTimeAndDecimalIntervalExpansion:
 
     def test_expand_time_interval_per_hour(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("expand Interval[@T01:00:00, @T05:00:00] per hour")
-        assert result == [CQLInterval(low=FHIRTime(hour=hour), high=FHIRTime(hour=hour)) for hour in (1, 2, 3, 4, 5)]
+        assert result == [FHIRTime(hour=hour) for hour in (1, 2, 3, 4, 5)]
 
     def test_expand_time_interval_below_the_needed_precision_is_empty(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("expand Interval[@T01, @T05] per minute") == []
 
     def test_expand_decimal_interval_by_a_fractional_step(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("Expand(Interval[1.0, 2.0], 0.5)")
-        assert result == [
-            CQLInterval(low=Decimal("1.0"), high=Decimal("1.0")),
-            CQLInterval(low=Decimal("1.5"), high=Decimal("1.5")),
-            CQLInterval(low=Decimal("2.0"), high=Decimal("2.0")),
-        ]
+        assert result == [Decimal("1.0"), Decimal("1.5"), Decimal("2.0")]
 
     def test_expand_an_integer_point_by_a_fractional_step(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("Expand(Interval[10, 10], 0.1)")
-        assert [interval.low for interval in result] == [Decimal("10") + Decimal("0.1") * step for step in range(10)]
+        assert result == [Decimal("10") + Decimal("0.1") * step for step in range(10)]
 
 
 class TestConsistentEvaluationClock:

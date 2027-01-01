@@ -10,10 +10,14 @@ using FHIR version '4.0.1'
  * work with FHIR data.
  */
 
-// Quantity conversion - converts FHIR Quantity to CQL Quantity
+// Quantity conversion - converts FHIR Quantity to CQL Quantity. The code is the unit a computer reads; `unit`
+// is how it is displayed. A quantity with a comparator is no single value, and ToInterval converts it.
 define function ToQuantity(quantity FHIR.Quantity) returns Quantity:
     if quantity is null then null
-    else Quantity { value: quantity.value, unit: quantity.unit }
+    else if quantity.comparator is not null then
+        Message(null, true, 'FHIRHelpers.ToQuantity.ComparatorQuantityNotSupported', 'Error',
+            'A quantity with a comparator is not a single value - use ToInterval')
+    else Quantity { value: quantity.value, unit: Coalesce(quantity.code, quantity.unit, '1') }
 
 // Code conversion - converts FHIR Coding to CQL Code
 define function ToCode(coding FHIR.Coding) returns Code:
@@ -77,3 +81,7 @@ define function ToInterval(period FHIR.Period) returns Interval<DateTime>:
 define function ToInterval(range FHIR.Range) returns Interval<Quantity>:
     if range is null then null
     else Interval[ToQuantity(range.low), ToQuantity(range.high)]
+
+// Interval helper - converts a FHIR Quantity with a comparator to the interval of values it can be
+define function ToInterval(quantity FHIR.Quantity) returns Interval<Quantity>:
+    quantity

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from dhis2w_fhir_engine.evaluation.cql.context import CQLContext
-from dhis2w_fhir_engine.evaluation.cql.types import CQLCode, CQLConcept, CQLInterval, CQLTuple
+from dhis2w_fhir_engine.evaluation.cql.types import CQLCode, CQLConcept, CQLInterval, CQLRatio, CQLTuple
 from dhis2w_fhir_engine.evaluation.elm.exceptions import ELMExecutionError
 from dhis2w_fhir_engine.evaluation.elm.loader import ELMLoader
 from dhis2w_fhir_engine.evaluation.elm.visitor import ELMExpressionVisitor
@@ -90,7 +90,10 @@ class TestLiteralNodes:
                 datetime_literal("2024-03-05T10:00:00"),
                 FHIRDateTime(year=2024, month=3, day=5, hour=10, minute=0, second=0),
             ),
-            ({"type": "Literal", "valueType": f"{ELM_TYPE}Time", "value": "10:30:00"}, "10:30:00"),
+            (
+                {"type": "Literal", "valueType": f"{ELM_TYPE}Time", "value": "10:30:00"},
+                FHIRTime(hour=10, minute=30, second=0),
+            ),
             ({"type": "Literal", "valueType": f"{ELM_TYPE}Long", "value": "9"}, 9),
             ({"type": "Literal", "valueType": f"{ELM_TYPE}Integer"}, None),
             ({"type": "Literal", "valueType": f"{ELM_TYPE}Unmapped", "value": "raw"}, "raw"),
@@ -149,10 +152,10 @@ class TestLiteralNodes:
             "numerator": {"type": "Quantity", "value": "1", "unit": "mg"},
             "denominator": {"type": "Quantity", "value": "2", "unit": "mg"},
         }
-        assert visitor.evaluate(node) == {
-            "numerator": Quantity(value=Decimal("1"), unit="mg"),
-            "denominator": Quantity(value=Decimal("2"), unit="mg"),
-        }
+        assert visitor.evaluate(node) == CQLRatio(
+            numerator=Quantity(value=Decimal("1"), unit="mg"),
+            denominator=Quantity(value=Decimal("2"), unit="mg"),
+        )
 
     def test_code_node_evaluates_system_expression(self, visitor: ELMExpressionVisitor) -> None:
         node = {"type": "Code", "code": "1234", "system": string("http://loinc.org"), "display": "Test"}
@@ -179,7 +182,6 @@ class TestArithmetic:
         ("node", "expected"),
         [
             ({"type": "Ln", "operand": decimal("2.718281828459045")}, Decimal("1.0")),
-            ({"type": "Ln", "operand": integer(0)}, None),
             ({"type": "Ln", "operand": NULL}, None),
             ({"type": "Log", "operand": [integer(8), integer(2)]}, Decimal("3.0")),
             ({"type": "Log", "operand": [integer(0), integer(2)]}, None),
@@ -220,7 +222,6 @@ class TestArithmetic:
             ({"type": "Successor", "operand": date_literal("2024-12")}, FHIRDate(year=2025, month=1)),
             ({"type": "Successor", "operand": date_literal("2024-06")}, FHIRDate(year=2024, month=7)),
             ({"type": "Successor", "operand": date_literal("2024")}, FHIRDate(year=2025)),
-            ({"type": "Successor", "operand": string("abc")}, "abc"),
             ({"type": "Successor", "operand": NULL}, None),
             ({"type": "Predecessor", "operand": integer(5)}, 4),
             ({"type": "Predecessor", "operand": decimal("1.5")}, Decimal("1.49999999")),
@@ -228,7 +229,6 @@ class TestArithmetic:
             ({"type": "Predecessor", "operand": date_literal("2024-01")}, FHIRDate(year=2023, month=12)),
             ({"type": "Predecessor", "operand": date_literal("2024-06")}, FHIRDate(year=2024, month=5)),
             ({"type": "Predecessor", "operand": date_literal("2024")}, FHIRDate(year=2023)),
-            ({"type": "Predecessor", "operand": string("abc")}, "abc"),
             ({"type": "Predecessor", "operand": NULL}, None),
         ],
     )
@@ -252,13 +252,13 @@ class TestArithmetic:
     @pytest.mark.parametrize(
         ("node_type", "value", "expected"),
         [
-            ("Successor", "2024-01T", FHIRDateTime(year=2024, month=1, day=2)),
-            ("Predecessor", "2024-01T", FHIRDateTime(year=2024, month=1, day=28)),
-            ("Successor", "2024T", FHIRDateTime(year=2024, month=2)),
-            ("Predecessor", "2024T", FHIRDateTime(year=2024, month=12)),
+            ("Successor", "2024-01T", FHIRDateTime(year=2024, month=2)),
+            ("Predecessor", "2024-01T", FHIRDateTime(year=2023, month=12)),
+            ("Successor", "2024T", FHIRDateTime(year=2025)),
+            ("Predecessor", "2024T", FHIRDateTime(year=2023)),
         ],
     )
-    def test_partial_datetime_steps_at_its_coarsest_precision(
+    def test_partial_datetime_steps_at_the_finest_precision_it_states(
         self, visitor: ELMExpressionVisitor, node_type: str, value: str, expected: FHIRDateTime
     ) -> None:
         assert visitor.evaluate({"type": node_type, "operand": datetime_literal(value)}) == expected
@@ -267,10 +267,10 @@ class TestArithmetic:
         ("node_type", "value_type", "expected"),
         [
             ("MinValue", "Integer", -(2**31)),
-            ("MinValue", "Decimal", Decimal("-99999999999999999999.99999999")),
+            ("MinValue", "Decimal", Decimal("-9999999999999999999999999999.99999999")),
             ("MinValue", "String", None),
             ("MaxValue", "Integer", 2**31 - 1),
-            ("MaxValue", "Decimal", Decimal("99999999999999999999.99999999")),
+            ("MaxValue", "Decimal", Decimal("9999999999999999999999999999.99999999")),
             ("MaxValue", "String", None),
         ],
     )
@@ -291,8 +291,6 @@ class TestSuccessorOnTemporalValues:
         [
             ("Successor", "10:00:00.000", FHIRTime(hour=10, minute=0, second=0, millisecond=1)),
             ("Predecessor", "10:00:00.005", FHIRTime(hour=10, minute=0, second=0, millisecond=4)),
-            ("Successor", "23:59:59.999", FHIRTime(hour=23, minute=59, second=59, millisecond=999)),
-            ("Predecessor", "00:00:00.000", FHIRTime(hour=0, minute=0, second=0, millisecond=0)),
         ],
     )
     def test_time_steps_by_one_millisecond(
@@ -411,8 +409,8 @@ class TestConditional:
         node = {"type": "Case", "caseItem": [{"when": boolean(False), "then": string("x")}]}
         assert visitor.evaluate(node) is None
 
-    def test_coalesce_skips_empty_lists(self, visitor: ELMExpressionVisitor) -> None:
-        assert visitor.evaluate({"type": "Coalesce", "operand": [elm_list(), integer(7)]}) == 7
+    def test_coalesce_takes_an_empty_list_which_is_not_null(self, visitor: ELMExpressionVisitor) -> None:
+        assert visitor.evaluate({"type": "Coalesce", "operand": [elm_list(), integer(7)]}) == []
 
     def test_coalesce_returns_non_empty_list(self, visitor: ELMExpressionVisitor) -> None:
         assert visitor.evaluate({"type": "Coalesce", "operand": [elm_list(integer(1)), integer(7)]}) == [1]
@@ -427,13 +425,12 @@ class TestStringOperators:
             ({"type": "Concatenate", "operand": [string("a"), NULL]}, None),
             ({"type": "Combine", "source": elm_list(string("a"), string("b")), "separator": string("-")}, "a-b"),
             ({"type": "Combine", "source": elm_list(string("a"), string("b"))}, "ab"),
-            ({"type": "Combine", "source": string("a")}, "a"),
             ({"type": "Combine", "source": NULL}, None),
             ({"type": "Split", "stringToSplit": string("a,b,c"), "separator": string(",")}, ["a", "b", "c"]),
             ({"type": "Split", "stringToSplit": string("abc")}, ["abc"]),
             ({"type": "Split", "stringToSplit": NULL, "separator": string(",")}, None),
             ({"type": "Length", "operand": elm_list(integer(1), integer(2))}, 2),
-            ({"type": "Length", "operand": NULL}, None),
+            ({"type": "Length", "operand": NULL}, 0),
             ({"type": "Upper", "operand": NULL}, None),
             ({"type": "Lower", "operand": NULL}, None),
         ],
@@ -470,8 +467,9 @@ class TestStringOperators:
     def test_string_binary_propagates_null(self, visitor: ELMExpressionVisitor, node_type: str) -> None:
         assert visitor.evaluate({"type": node_type, "operand": [NULL, string("x")]}) is None
 
-    def test_matches_finds_pattern(self, visitor: ELMExpressionVisitor) -> None:
-        assert visitor.evaluate({"type": "Matches", "operand": [string("hello123"), string(r"\d+")]}) is True
+    def test_matches_is_of_the_whole_string(self, visitor: ELMExpressionVisitor) -> None:
+        assert visitor.evaluate({"type": "Matches", "operand": [string("hello123"), string(r"\d+")]}) is False
+        assert visitor.evaluate({"type": "Matches", "operand": [string("hello123"), string(r"\w+")]}) is True
 
     def test_replace_matches_substitutes_every_hit(self, visitor: ELMExpressionVisitor) -> None:
         node = {"type": "ReplaceMatches", "operand": [string("a1b2"), string(r"\d"), string("#")]}
@@ -491,10 +489,10 @@ class TestStringOperators:
             ({"type": "Indexer", "operand": [elm_list(integer(1), integer(2)), integer(0)]}, 1),
             ({"type": "Indexer", "operand": [elm_list(integer(1)), integer(9)]}, None),
             ({"type": "Indexer", "operand": [NULL, integer(0)]}, None),
-            ({"type": "PositionOf", "operand": [string("lo"), string("hello")]}, 3),
-            ({"type": "PositionOf", "operand": [string("z"), string("hello")]}, None),
-            ({"type": "LastPositionOf", "operand": [string("l"), string("hello")]}, 3),
-            ({"type": "LastPositionOf", "operand": [string("z"), string("hello")]}, None),
+            ({"type": "PositionOf", "pattern": string("lo"), "string": string("hello")}, 3),
+            ({"type": "PositionOf", "pattern": string("z"), "string": string("hello")}, -1),
+            ({"type": "LastPositionOf", "pattern": string("l"), "string": string("hello")}, 3),
+            ({"type": "LastPositionOf", "pattern": string("z"), "string": string("hello")}, -1),
         ],
     )
     def test_indexing_and_position(self, visitor: ELMExpressionVisitor, node: dict[str, Any], expected: Any) -> None:
@@ -515,7 +513,7 @@ class TestCollectionOperators:
             ({"type": "IndexOf", "source": elm_list(integer(1), integer(2)), "element": integer(2)}, 1),
             ({"type": "IndexOf", "source": elm_list(integer(1)), "element": integer(9)}, -1),
             ({"type": "IndexOf", "source": NULL, "element": integer(1)}, None),
-            ({"type": "IndexOf", "source": elm_list(integer(1)), "element": NULL}, None),
+            ({"type": "IndexOf", "source": elm_list(integer(1)), "element": NULL}, -1),
         ],
     )
     def test_positional_access(self, visitor: ELMExpressionVisitor, node: dict[str, Any], expected: Any) -> None:
@@ -528,11 +526,11 @@ class TestCollectionOperators:
             ({"type": "Contains", "operand": [elm_list(integer(1)), integer(2)]}, False),
             ({"type": "Contains", "operand": [interval(integer(1), integer(9)), integer(5)]}, True),
             ({"type": "Contains", "operand": [integer(1), integer(2)]}, None),
-            ({"type": "Contains", "operand": [NULL, integer(2)]}, None),
+            ({"type": "Contains", "operand": [NULL, integer(2)]}, False),
             ({"type": "In", "operand": [integer(2), elm_list(integer(1), integer(2))]}, True),
             ({"type": "In", "operand": [integer(9), elm_list(integer(1))]}, False),
             ({"type": "In", "operand": [integer(5), interval(integer(1), integer(9))]}, True),
-            ({"type": "In", "operand": [integer(2), NULL]}, None),
+            ({"type": "In", "operand": [integer(2), NULL]}, False),
             ({"type": "In", "operand": [integer(2), integer(2)]}, None),
         ],
     )
@@ -544,11 +542,9 @@ class TestCollectionOperators:
         [
             ({"type": "Includes", "operand": [elm_list(integer(1), integer(2)), elm_list(integer(1))]}, True),
             ({"type": "Includes", "operand": [elm_list(integer(1)), elm_list(integer(2))]}, False),
-            ({"type": "Includes", "operand": [integer(1), integer(2)]}, None),
-            ({"type": "Includes", "operand": [NULL, elm_list(integer(1))]}, None),
+            ({"type": "Includes", "operand": [NULL, elm_list(integer(1))]}, False),
             ({"type": "IncludedIn", "operand": [elm_list(integer(1)), elm_list(integer(1), integer(2))]}, True),
             ({"type": "IncludedIn", "operand": [elm_list(integer(9)), elm_list(integer(1))]}, False),
-            ({"type": "IncludedIn", "operand": [integer(1), integer(2)]}, None),
             ({"type": "IncludedIn", "operand": [NULL, elm_list(integer(1))]}, None),
         ],
     )
@@ -561,11 +557,11 @@ class TestCollectionOperators:
             ({"type": "ProperIncludes", "operand": [elm_list(integer(1), integer(2)), elm_list(integer(1))]}, True),
             ({"type": "ProperIncludes", "operand": [elm_list(integer(1)), elm_list(integer(1))]}, False),
             ({"type": "ProperIncludes", "operand": [elm_list(integer(1)), elm_list(integer(2))]}, False),
-            ({"type": "ProperIncludes", "operand": [NULL, elm_list(integer(1))]}, None),
+            ({"type": "ProperIncludes", "operand": [NULL, elm_list(integer(1))]}, False),
             ({"type": "ProperIncludedIn", "operand": [elm_list(integer(1)), elm_list(integer(1), integer(2))]}, True),
             ({"type": "ProperIncludedIn", "operand": [elm_list(integer(1)), elm_list(integer(1))]}, False),
             ({"type": "ProperIncludedIn", "operand": [elm_list(integer(9)), elm_list(integer(1))]}, False),
-            ({"type": "ProperIncludedIn", "operand": [NULL, elm_list(integer(1))]}, None),
+            ({"type": "ProperIncludedIn", "operand": [NULL, elm_list(integer(1))]}, False),
         ],
     )
     def test_proper_inclusion(self, visitor: ELMExpressionVisitor, node: dict[str, Any], expected: Any) -> None:
@@ -575,13 +571,11 @@ class TestCollectionOperators:
         ("node", "expected"),
         [
             ({"type": "Distinct", "operand": elm_list(integer(1), integer(2), integer(1))}, [1, 2]),
-            ({"type": "Distinct", "operand": integer(1)}, [1]),
             ({"type": "Distinct", "operand": NULL}, None),
             (
                 {"type": "Flatten", "operand": elm_list(elm_list(integer(1), integer(2)), elm_list(integer(3)))},
                 [1, 2, 3],
             ),
-            ({"type": "Flatten", "operand": integer(1)}, [1]),
             ({"type": "Flatten", "operand": NULL}, None),
             ({"type": "ToList", "operand": integer(1)}, [1]),
             ({"type": "ToList", "operand": NULL}, []),
@@ -591,9 +585,9 @@ class TestCollectionOperators:
     def test_list_shaping(self, visitor: ELMExpressionVisitor, node: dict[str, Any], expected: Any) -> None:
         assert visitor.evaluate(node) == expected
 
-    def test_distinct_keeps_first_occurrence_of_unhashable_items(self, visitor: ELMExpressionVisitor) -> None:
+    def test_distinct_compares_lists_by_what_they_hold(self, visitor: ELMExpressionVisitor) -> None:
         node = {"type": "Distinct", "operand": elm_list(elm_list(integer(1)), elm_list(integer(1)))}
-        assert visitor.evaluate(node) == [[1], [1]]
+        assert visitor.evaluate(node) == [[1]]
 
     @pytest.mark.parametrize(
         ("node", "expected"),
@@ -611,7 +605,7 @@ class TestCollectionOperators:
 
     def test_singleton_from_multiple_elements_is_an_error(self, visitor: ELMExpressionVisitor) -> None:
         node = {"type": "SingletonFrom", "operand": elm_list(integer(1), integer(2))}
-        with pytest.raises(ELMExecutionError, match="Expected single element"):
+        with pytest.raises(ELMExecutionError, match="at most one element"):
             visitor.evaluate(node)
 
 
@@ -636,7 +630,7 @@ class TestAggregates:
             ({"type": "Variance", "source": elm_list(integer(1))}, None),
             ({"type": "PopulationVariance", "source": elm_list(integer(2), integer(4))}, Decimal("1.0")),
             ({"type": "PopulationVariance", "source": elm_list()}, None),
-            ({"type": "StdDev", "source": elm_list(integer(2), integer(4))}, Decimal(str(2**0.5))),
+            ({"type": "StdDev", "source": elm_list(integer(2), integer(4))}, Decimal("1.41421356")),
             ({"type": "StdDev", "source": elm_list(integer(1))}, None),
             ({"type": "PopulationStdDev", "source": elm_list(integer(2), integer(4))}, Decimal("1.0")),
             ({"type": "PopulationStdDev", "source": elm_list()}, None),
@@ -674,7 +668,7 @@ class TestSetOperations:
         [([integer(1), elm_list(integer(2))], [1, 2]), ([NULL, elm_list(integer(2))], [2])],
     )
     def test_union_promotes_scalars_and_skips_nulls(
-        self, visitor: ELMExpressionVisitor, operands: list[dict[str, Any]], expected: list[int]
+        self, visitor: ELMExpressionVisitor, operands: list[dict[str, Any]], expected: list[int] | None
     ) -> None:
         assert visitor.evaluate({"type": "Union", "operand": operands}) == expected
 
@@ -688,10 +682,9 @@ class TestSetOperations:
     @pytest.mark.parametrize(
         ("operands", "expected"),
         [
-            ([elm_list(integer(1))], []),
-            ([NULL, elm_list(integer(1))], []),
-            ([elm_list(integer(1)), NULL], []),
-            ([integer(1), integer(1)], [1]),
+            ([NULL, elm_list(integer(1))], None),
+            ([elm_list(integer(1)), NULL], None),
+            ([elm_list(integer(1), integer(2)), elm_list(integer(2), integer(3)), elm_list(integer(2))], [2]),
         ],
     )
     def test_intersect_edge_cases(
@@ -703,13 +696,13 @@ class TestSetOperations:
         ("operands", "expected"),
         [
             ([elm_list(integer(1), integer(2), integer(3)), elm_list(integer(2))], [1, 3]),
-            ([elm_list(integer(1))], []),
-            ([NULL, elm_list(integer(1))], []),
-            ([integer(1), integer(2)], [1]),
+            ([NULL, elm_list(integer(1))], None),
             ([elm_list(integer(1)), NULL], [1]),
         ],
     )
-    def test_except(self, visitor: ELMExpressionVisitor, operands: list[dict[str, Any]], expected: list[int]) -> None:
+    def test_except(
+        self, visitor: ELMExpressionVisitor, operands: list[dict[str, Any]], expected: list[int] | None
+    ) -> None:
         assert visitor.evaluate({"type": "Except", "operand": operands}) == expected
 
 
@@ -719,34 +712,28 @@ class TestTypeOperators:
     @pytest.mark.parametrize(
         ("operand", "target", "expected"),
         [
-            (decimal("3.7"), "Integer", 3),
-            (string("42"), "Integer", 42),
-            (string("xx"), "Integer", None),
+            (integer(3), "Integer", 3),
+            (decimal("3.7"), "Integer", None),
+            (string("42"), "Integer", None),
             (integer(3), "Decimal", Decimal("3")),
-            (string("2.5"), "Decimal", Decimal("2.5")),
-            (boolean(True), "String", "true"),
-            (boolean(False), "String", "false"),
-            (integer(3), "String", "3"),
-            (date_literal("2024-01-02"), "String", "2024-01-02"),
-            (string("yes"), "Boolean", True),
-            (string("no"), "Boolean", False),
-            (integer(0), "Boolean", False),
-            (integer(1), "Boolean", True),
-            (string("maybe"), "Boolean", None),
+            (string("2.5"), "Decimal", None),
+            (boolean(True), "String", None),
+            (string("3"), "String", "3"),
+            (string("yes"), "Boolean", None),
+            (integer(1), "Boolean", None),
             (boolean(True), "Boolean", True),
-            (datetime_literal("2024-05-06T01:02:03"), "Date", FHIRDate(year=2024, month=5, day=6)),
-            (string("2024-05-06"), "Date", FHIRDate(year=2024, month=5, day=6)),
-            (integer(1), "Date", None),
-            (date_literal("2024-05-06"), "DateTime", FHIRDateTime(year=2024, month=5, day=6)),
-            (integer(1), "DateTime", None),
-            (string("10:30:00"), "Time", FHIRTime(hour=10, minute=30, second=0)),
+            (datetime_literal("2024-05-06T01:02:03"), "Date", None),
+            (date_literal("2024-05-06"), "Date", FHIRDate(year=2024, month=5, day=6)),
+            (date_literal("2024-05-06"), "DateTime", None),
             (integer(1), "Time", None),
             (integer(3), "Quantity", None),
             (integer(1), "Concept", None),
             (NULL, "Integer", None),
         ],
     )
-    def test_as_casts(self, visitor: ELMExpressionVisitor, operand: dict[str, Any], target: str, expected: Any) -> None:
+    def test_as_gives_a_value_of_the_type_and_converts_none(
+        self, visitor: ELMExpressionVisitor, operand: dict[str, Any], target: str, expected: Any
+    ) -> None:
         node = {"type": "As", "operand": operand, "asTypeSpecifier": named_type(target)}
         assert visitor.evaluate(node) == expected
 
@@ -767,17 +754,9 @@ class TestTypeOperators:
         node = {"type": "As", "operand": source, "asTypeSpecifier": named_type("Code")}
         assert visitor.evaluate(node) == CQLCode(code="c1", system="s1")
 
-    def test_as_wraps_a_code_into_a_concept(self, visitor: ELMExpressionVisitor) -> None:
-        source = {"type": "Code", "code": "c", "system": string("s"), "display": "d"}
-        node = {"type": "As", "operand": source, "asTypeSpecifier": named_type("Concept")}
-        assert visitor.evaluate(node) == CQLConcept(codes=(CQLCode(code="c", system="s", display="d"),), display="d")
-
-    def test_as_list_promotes_a_singleton(self, visitor: ELMExpressionVisitor) -> None:
-        assert visitor.evaluate({"type": "As", "operand": integer(1), "asType": f"{ELM_TYPE}List"}) == [1]
-
     def test_as_strict_raises_when_the_cast_fails(self, visitor: ELMExpressionVisitor) -> None:
         node = {"type": "As", "operand": string("xx"), "asTypeSpecifier": named_type("Integer"), "strict": True}
-        with pytest.raises(ELMExecutionError, match="Cannot cast"):
+        with pytest.raises(ELMExecutionError, match="not of type"):
             visitor.evaluate(node)
 
     @pytest.mark.parametrize("target", ["{http://hl7.org/fhir}Patient", "{http://hl7.org/fhir}Resource"])
@@ -809,9 +788,9 @@ class TestTypeOperators:
         node = {"type": "Is", "operand": operand, "isType": f"{ELM_TYPE}{is_type}"}
         assert visitor.evaluate(node) is expected
 
-    def test_is_defaults_to_true_for_unrecognised_types(self, visitor: ELMExpressionVisitor) -> None:
+    def test_is_says_no_of_a_value_of_another_type(self, visitor: ELMExpressionVisitor) -> None:
         node = {"type": "Is", "operand": integer(1), "isType": "{http://hl7.org/fhir}Patient"}
-        assert visitor.evaluate(node) is True
+        assert visitor.evaluate(node) is False
 
     @pytest.mark.parametrize(
         ("node", "expected"),
@@ -837,7 +816,7 @@ class TestTypeOperators:
             ({"type": "ToDateTime", "operand": NULL}, None),
             ({"type": "ToDate", "operand": integer(1)}, None),
             ({"type": "ToDate", "operand": NULL}, None),
-            ({"type": "ToTime", "operand": string("10:30:00")}, "10:30:00"),
+            ({"type": "ToTime", "operand": string("10:30:00")}, FHIRTime(hour=10, minute=30, second=0)),
             ({"type": "ToTime", "operand": NULL}, None),
             ({"type": "ToQuantity", "operand": string("x")}, None),
             ({"type": "ToQuantity", "operand": NULL}, None),
@@ -871,21 +850,21 @@ class TestTypeOperators:
             ("ConvertsToInteger", string("4"), True),
             ("ConvertsToInteger", string("x"), False),
             ("ConvertsToDecimal", integer(4), True),
-            ("ConvertsToDecimal", NULL, False),
+            ("ConvertsToDecimal", NULL, None),
             ("ConvertsToString", integer(4), True),
-            ("ConvertsToString", NULL, False),
+            ("ConvertsToString", NULL, None),
             ("ConvertsToDateTime", string("2024-01-02T00:00:00"), True),
             ("ConvertsToDateTime", integer(1), False),
             ("ConvertsToDate", string("2024-01-02"), True),
             ("ConvertsToDate", integer(1), False),
             ("ConvertsToTime", string("10:00:00"), True),
-            ("ConvertsToTime", NULL, False),
+            ("ConvertsToTime", NULL, None),
             ("ConvertsToQuantity", integer(3), True),
             ("ConvertsToQuantity", string("x"), False),
         ],
     )
     def test_converts_to(
-        self, visitor: ELMExpressionVisitor, node_type: str, operand: dict[str, Any], expected: bool
+        self, visitor: ELMExpressionVisitor, node_type: str, operand: dict[str, Any], expected: bool | None
     ) -> None:
         assert visitor.evaluate({"type": node_type, "operand": operand}) is expected
 
@@ -970,11 +949,16 @@ class TestDateTimeOperators:
             ("Hour", datetime_literal("2024-01-01T00:00:00"), datetime_literal("2024-01-01T05:30:00"), 5),
             ("Minute", datetime_literal("2024-01-01T00:00:00"), datetime_literal("2024-01-01T05:30:00"), 330),
             ("Second", datetime_literal("2024-01-01T00:00:00"), datetime_literal("2024-01-01T00:01:00"), 60),
-            ("Millisecond", datetime_literal("2024-01-01T00:00:00"), datetime_literal("2024-01-01T00:00:01"), 1000),
+            (
+                "Millisecond",
+                datetime_literal("2024-01-01T00:00:00"),
+                datetime_literal("2024-01-01T00:00:01"),
+                CQLInterval(low=1, high=1999),
+            ),
             ("Fortnight", date_literal("2024-01-01"), date_literal("2024-01-02"), None),
             ("Day", NULL, date_literal("2024-01-01"), None),
             ("Day", integer(1), integer(2), None),
-            ("Day", date_literal("2024"), date_literal("2024-01-11"), 10),
+            ("Day", date_literal("2024"), date_literal("2024-01-11"), CQLInterval(low=-355, high=10)),
         ],
     )
     def test_duration_between(
@@ -983,7 +967,7 @@ class TestDateTimeOperators:
         precision: str,
         left: dict[str, Any],
         right: dict[str, Any],
-        expected: int | None,
+        expected: Any,
     ) -> None:
         node = {"type": "DurationBetween", "precision": precision, "operand": [left, right]}
         assert visitor.evaluate(node) == expected
@@ -1070,12 +1054,11 @@ class TestIntervalOperators:
             ({"type": "End", "operand": NULL}, None),
             ({"type": "End", "operand": integer(1)}, None),
             ({"type": "Width", "operand": interval(integer(1), integer(10))}, 9),
-            ({"type": "Width", "operand": interval(None, integer(10))}, None),
+            ({"type": "Width", "operand": interval(None, integer(10))}, 2**31 + 10),
             ({"type": "Width", "operand": integer(1)}, None),
             ({"type": "Width", "operand": NULL}, None),
-            ({"type": "Size", "operand": interval(integer(1), integer(10))}, 9),
+            ({"type": "Size", "operand": interval(integer(1), integer(10))}, 10),
             ({"type": "PointFrom", "operand": interval(integer(5), integer(5))}, 5),
-            ({"type": "PointFrom", "operand": interval(integer(1), integer(5))}, None),
             ({"type": "PointFrom", "operand": integer(1)}, None),
             ({"type": "PointFrom", "operand": NULL}, None),
         ],
@@ -1111,13 +1094,6 @@ class TestIntervalOperators:
         "node_type",
         ["Overlaps", "OverlapsBefore", "OverlapsAfter", "Meets", "MeetsBefore", "MeetsAfter", "Starts", "Ends"],
     )
-    def test_interval_relations_reject_points(self, visitor: ELMExpressionVisitor, node_type: str) -> None:
-        assert visitor.evaluate({"type": node_type, "operand": [integer(1), integer(2)]}) is None
-
-    @pytest.mark.parametrize(
-        "node_type",
-        ["Overlaps", "OverlapsBefore", "OverlapsAfter", "Meets", "MeetsBefore", "MeetsAfter", "Starts", "Ends"],
-    )
     def test_interval_relations_propagate_null(self, visitor: ELMExpressionVisitor, node_type: str) -> None:
         node = {"type": node_type, "operand": [NULL, interval(integer(1), integer(2))]}
         assert visitor.evaluate(node) is None
@@ -1131,9 +1107,9 @@ class TestIntervalOperators:
             (integer(0), interval(integer(1), integer(2)), True),
             (integer(0), integer(2), True),
             (integer(5), integer(2), False),
-            (interval(integer(1), None), interval(integer(5), integer(9)), None),
-            (interval(integer(1), None), integer(5), None),
-            (integer(0), interval(None, integer(9)), None),
+            (interval(integer(1), None), interval(integer(5), integer(9)), False),
+            (interval(integer(1), None), integer(5), False),
+            (integer(0), interval(None, integer(9)), False),
             (NULL, integer(1), None),
         ],
     )
@@ -1151,9 +1127,9 @@ class TestIntervalOperators:
             (integer(10), interval(integer(1), integer(2)), True),
             (integer(10), integer(2), True),
             (integer(1), integer(2), False),
-            (interval(None, integer(9)), interval(integer(1), integer(2)), None),
-            (interval(None, integer(9)), integer(1), None),
-            (integer(10), interval(integer(1), None), None),
+            (interval(None, integer(9)), interval(integer(1), integer(2)), False),
+            (interval(None, integer(9)), integer(1), False),
+            (integer(10), interval(integer(1), None), False),
             (NULL, integer(1), None),
         ],
     )
@@ -1180,74 +1156,59 @@ class TestIntervalOperators:
         node = {"type": "Collapse", "operand": interval(integer(1), integer(5))}
         assert visitor.evaluate(node) == [CQLInterval(low=1, high=5, low_closed=True, high_closed=True)]
 
-    @pytest.mark.parametrize("operand", [NULL, integer(1), elm_list(), elm_list(integer(1))])
+    @pytest.mark.parametrize("operand", [NULL, elm_list()])
     def test_collapse_without_intervals_is_empty(self, visitor: ELMExpressionVisitor, operand: dict[str, Any]) -> None:
         assert visitor.evaluate({"type": "Collapse", "operand": operand}) == []
 
-    def test_expand_splits_an_integer_interval_by_step(self, visitor: ELMExpressionVisitor) -> None:
-        node = {"type": "Expand", "operand": interval(integer(1), integer(6)), "per": integer(2)}
+    @pytest.mark.parametrize(
+        ("bounds", "per", "expected"),
+        [
+            (interval(integer(1), integer(6)), integer(2), [1, 3, 5]),
+            (interval(integer(1), integer(3)), NULL, [1, 2, 3]),
+            (interval(integer(1), integer(4), low_closed=False, high_closed=False), NULL, [2, 3]),
+            (interval(integer(1), integer(4)), {"type": "Quantity", "value": "2", "unit": "1"}, [1, 3]),
+            (interval(decimal("1.0"), decimal("3.0")), NULL, [Decimal(1), Decimal(2), Decimal(3)]),
+            (interval(integer(1), None), NULL, []),
+            (NULL, NULL, []),
+        ],
+    )
+    def test_expand_gives_the_points_of_an_interval(
+        self, visitor: ELMExpressionVisitor, bounds: dict[str, Any], per: dict[str, Any], expected: list[Any]
+    ) -> None:
+        assert visitor.evaluate({"type": "Expand", "operand": [bounds, per]}) == expected
+
+    def test_expand_gives_the_steps_of_a_list_of_intervals(self, visitor: ELMExpressionVisitor) -> None:
+        node = {"type": "Expand", "operand": [elm_list(interval(integer(1), integer(6))), integer(2)]}
         assert visitor.evaluate(node) == [
             CQLInterval(low=1, high=2),
             CQLInterval(low=3, high=4),
             CQLInterval(low=5, high=6),
         ]
 
-    def test_expand_defaults_to_unit_steps(self, visitor: ELMExpressionVisitor) -> None:
-        node = {"type": "Expand", "operand": interval(integer(1), integer(3))}
-        assert visitor.evaluate(node) == [
-            CQLInterval(low=1, high=1),
-            CQLInterval(low=2, high=2),
-            CQLInterval(low=3, high=3),
-        ]
-
-    def test_expand_honours_open_bounds(self, visitor: ELMExpressionVisitor) -> None:
-        node = {"type": "Expand", "operand": interval(integer(1), integer(4), low_closed=False, high_closed=False)}
-        assert visitor.evaluate(node) == [CQLInterval(low=2, high=2), CQLInterval(low=3, high=3)]
-
-    def test_expand_reads_a_quantity_step(self, visitor: ELMExpressionVisitor) -> None:
-        node = {
-            "type": "Expand",
-            "operand": interval(integer(1), integer(4)),
-            "per": {"type": "Quantity", "value": "2", "unit": "1"},
-        }
-        assert visitor.evaluate(node) == [CQLInterval(low=1, high=2), CQLInterval(low=3, high=4)]
-
     def test_expand_walks_a_date_interval(self, visitor: ELMExpressionVisitor) -> None:
-        node = {
-            "type": "Expand",
-            "operand": interval(date_literal("2024-01-01"), date_literal("2024-01-04")),
-            "per": integer(2),
-        }
-        assert visitor.evaluate(node) == [
-            CQLInterval(low=FHIRDate(year=2024, month=1, day=1), high=FHIRDate(year=2024, month=1, day=2)),
-            CQLInterval(low=FHIRDate(year=2024, month=1, day=3), high=FHIRDate(year=2024, month=1, day=4)),
-        ]
-
-    def test_expand_walks_a_decimal_interval(self, visitor: ELMExpressionVisitor) -> None:
-        node = {"type": "Expand", "operand": interval(decimal("1.0"), decimal("3.0"))}
-        assert visitor.evaluate(node) == [
-            CQLInterval(low=Decimal("1.0"), high=Decimal("1.0")),
-            CQLInterval(low=Decimal("2.0"), high=Decimal("2.0")),
-            CQLInterval(low=Decimal("3.0"), high=Decimal("3.0")),
-        ]
-
-    def test_expand_over_a_list_of_intervals(self, visitor: ELMExpressionVisitor) -> None:
-        node = {"type": "Expand", "operand": elm_list(interval(integer(1), integer(2)))}
-        assert visitor.evaluate(node) == [CQLInterval(low=1, high=1), CQLInterval(low=2, high=2)]
-
-    @pytest.mark.parametrize("operand", [NULL, integer(1)])
-    def test_expand_without_an_interval_is_empty(self, visitor: ELMExpressionVisitor, operand: dict[str, Any]) -> None:
-        assert visitor.evaluate({"type": "Expand", "operand": operand}) == []
+        days = interval(date_literal("2024-01-01"), date_literal("2024-01-04"))
+        node = {"type": "Expand", "operand": [days, {"type": "Quantity", "value": "2", "unit": "day"}]}
+        assert visitor.evaluate(node) == [FHIRDate(year=2024, month=1, day=1), FHIRDate(year=2024, month=1, day=3)]
 
     @pytest.mark.parametrize(
-        "operand",
-        [interval(integer(1), None), interval(string("a"), string("z"))],
+        "node",
+        [
+            {"type": "Expand", "operand": [interval(string("a"), string("z")), NULL]},
+            {"type": "Collapse", "operand": [elm_list(integer(1)), NULL]},
+            {"type": "PointFrom", "operand": interval(integer(1), integer(5))},
+            {"type": "Includes", "operand": [integer(1), integer(2)]},
+            {
+                "type": "Successor",
+                "operand": {"type": "Time", "hour": 23, "minute": 59, "second": 59, "millisecond": 999},
+            },
+            {"type": "Ln", "operand": integer(0)},
+        ],
     )
-    def test_expand_returns_intervals_it_cannot_walk_unchanged(
-        self, visitor: ELMExpressionVisitor, operand: dict[str, Any]
+    def test_what_an_operator_is_not_defined_for_is_an_error(
+        self, visitor: ELMExpressionVisitor, node: dict[str, Any]
     ) -> None:
-        result = visitor.evaluate({"type": "Expand", "operand": operand})
-        assert result == [visitor.evaluate(operand)]
+        with pytest.raises(ELMExecutionError):
+            visitor.evaluate(node)
 
 
 class TestIterationOperators:
@@ -1311,8 +1272,8 @@ class TestIterationOperators:
 class TestMessage:
     """The Message expression logs and passes the source through."""
 
-    @pytest.mark.parametrize("severity", ["Trace", "Message", "Warning", "Error"])
-    def test_message_returns_its_source_at_every_severity(self, visitor: ELMExpressionVisitor, severity: str) -> None:
+    @pytest.mark.parametrize("severity", ["Trace", "Message", "Warning"])
+    def test_message_returns_its_source_below_an_error(self, visitor: ELMExpressionVisitor, severity: str) -> None:
         node = {
             "type": "Message",
             "source": integer(5),
@@ -1322,6 +1283,11 @@ class TestMessage:
             "message": string("careful"),
         }
         assert visitor.evaluate(node) == 5
+
+    def test_an_error_message_stops_the_evaluation(self, visitor: ELMExpressionVisitor) -> None:
+        node = {"type": "Message", "source": integer(5), "severity": string("Error"), "message": string("careful")}
+        with pytest.raises(ELMExecutionError, match="careful"):
+            visitor.evaluate(node)
 
     def test_message_logs_the_code_and_text(
         self, visitor: ELMExpressionVisitor, caplog: pytest.LogCaptureFixture
@@ -1483,11 +1449,6 @@ class TestClinicalOperators:
             {"type": "CalculateAge", "operand": {"type": "Literal", "valueType": f"{ELM_TYPE}String", "value": "nope"}},
             {"type": "CalculateAge", "operand": {"type": "Literal", "valueType": f"{ELM_TYPE}Integer", "value": "1"}},
             {"type": "CalculateAge", "operand": NULL},
-            {
-                "type": "CalculateAge",
-                "operand": {"type": "Literal", "valueType": f"{ELM_TYPE}Date", "value": "2000-06-15"},
-                "precision": "Month",
-            },
         ],
     )
     def test_calculate_age_returns_null(self, visitor: ELMExpressionVisitor, node: dict[str, Any]) -> None:
@@ -1505,7 +1466,6 @@ class TestClinicalOperators:
             (date_literal("2000-01-01"), string("nope"), "Year", None),
             (integer(1), date_literal("2024-01-01"), "Year", None),
             (date_literal("2000-01-01"), integer(1), "Year", None),
-            (date_literal("2000-01-01"), date_literal("2024-01-01"), "Hour", None),
             (NULL, date_literal("2024-01-01"), "Year", None),
         ],
     )
@@ -1574,8 +1534,8 @@ class TestPropertyNavigation:
         visitor.context.set_alias("N", {"code": "abc"})
         assert visitor.evaluate({"type": "Property", "path": "code", "scope": "N"}) == "abc"
 
-    def test_property_over_a_list_without_matches_is_null(self, patient_visitor: ELMExpressionVisitor) -> None:
-        assert patient_visitor.evaluate({"type": "Property", "path": "name.given"}) is None
+    def test_property_over_a_list_without_matches_is_empty(self, patient_visitor: ELMExpressionVisitor) -> None:
+        assert patient_visitor.evaluate({"type": "Property", "path": "name.given"}) == []
 
 
 class TestDispatch:

@@ -7,11 +7,6 @@ import pytest
 
 from dhis2w_fhir_engine.evaluation.context import EvaluationContext
 from dhis2w_fhir_engine.evaluation.fhirpath.functions.comparison import (
-    _compare_datetime_to_precision,
-    _compare_time_to_precision,
-    _get_datetime_precision,
-    _get_quantity_precision,
-    _get_time_precision,
     compare,
     equals,
     equivalent,
@@ -24,7 +19,7 @@ from dhis2w_fhir_engine.evaluation.fhirpath.functions.filtering import (
     fn_of_type,
     fn_type,
 )
-from dhis2w_fhir_engine.evaluation.fhirpath.visitor import _PrimitiveWithExtension
+from dhis2w_fhir_engine.evaluation.fhirpath.values import ChoiceElement, FhirPrimitive
 from dhis2w_fhir_engine.evaluation.types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
 
@@ -117,7 +112,6 @@ class TestEquals:
         [
             (FHIRTime(hour=8, minute=30, second=15), FHIRTime(hour=8, minute=30, second=15, millisecond=0), True),
             (FHIRTime(hour=8, minute=30, second=15), FHIRTime(hour=8, minute=30, second=16), False),
-            (FHIRTime(hour=8, second=15), FHIRTime(hour=8, minute=0, second=15), True),
         ],
     )
     def test_times_at_the_same_precision(self, left: FHIRTime, right: FHIRTime, expected: bool) -> None:
@@ -144,7 +138,7 @@ class TestEquals:
         assert equals({"value": 1000, "code": "mg"}, Quantity(value=Decimal("1"), unit="g")) is True
 
     def test_a_wrapped_primitive_is_unwrapped_before_comparing(self) -> None:
-        wrapped = _PrimitiveWithExtension("final", element_name="status", resource_type="Observation")
+        wrapped = FhirPrimitive("final", element_name="status", resource_type="Observation")
         assert equals(wrapped, "final") is True
 
 
@@ -206,8 +200,8 @@ class TestEquivalent:
         assert equivalent(left, right) is True
         assert equivalent(left, date_time(year=2024, month=3, day=1, hour=8, minute=0, second=1)) is False
 
-    def test_times_normalize_their_missing_components(self) -> None:
-        assert equivalent(FHIRTime(hour=8, minute=30), FHIRTime(hour=8, minute=30, second=0)) is True
+    def test_times_of_different_precision_are_not_equivalent(self) -> None:
+        assert equivalent(FHIRTime(hour=8, minute=30), FHIRTime(hour=8, minute=30, second=0)) is False
         assert equivalent(FHIRTime(hour=8, minute=30), FHIRTime(hour=8, minute=31)) is False
 
     def test_values_of_unrelated_types_fall_back_to_plain_equality(self) -> None:
@@ -263,11 +257,11 @@ class TestCompare:
         ("left", "right"),
         [
             (FHIRDate(year=2024), FHIRDateTime(year=2024, month=3, day=1, hour=8)),
-            (FHIRDateTime(year=2024, hour=8), FHIRDate(year=2024, month=3, day=1)),
+            (FHIRDateTime(year=2024), FHIRDate(year=2024, month=3, day=1)),
         ],
     )
-    def test_a_year_only_operand_orders_as_equal_on_the_year(self, left: Any, right: Any) -> None:
-        assert compare(left, right) == 0
+    def test_a_year_does_not_order_against_a_day_within_it(self, left: Any, right: Any) -> None:
+        assert compare(left, right) is None
 
     def test_one_datetime_with_a_timezone_and_one_without_are_not_orderable(self) -> None:
         left = date_time(year=2024, month=3, day=1, hour=8, tz_offset="Z")
@@ -324,132 +318,6 @@ class TestCompare:
         assert compare("2023-06-15", "2024-01-01") == -1
 
 
-class TestPrecisionHelpers:
-    """Tests for the precision helpers the ordering rules lean on."""
-
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            (FHIRDateTime(year=2024), 1),
-            (FHIRDateTime(year=2024, month=3), 2),
-            (FHIRDateTime(year=2024, month=3, day=1), 3),
-            (FHIRDateTime(year=2024, month=3, day=1, hour=8), 4),
-            (FHIRDateTime(year=2024, month=3, day=1, hour=8, minute=30), 5),
-            (FHIRDateTime(year=2024, month=3, day=1, hour=8, minute=30, second=15), 6),
-            (FHIRDateTime(year=2024, month=3, day=1, hour=8, minute=30, second=15, millisecond=250), 7),
-        ],
-    )
-    def test_datetime_precision(self, value: FHIRDateTime, expected: int) -> None:
-        assert _get_datetime_precision(value) == expected
-
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            (FHIRTime(hour=8), 1),
-            (FHIRTime(hour=8, minute=30), 2),
-            (FHIRTime(hour=8, minute=30, second=15), 3),
-            (FHIRTime(hour=8, minute=30, second=15, millisecond=250), 4),
-        ],
-    )
-    def test_time_precision(self, value: FHIRTime, expected: int) -> None:
-        assert _get_time_precision(value) == expected
-
-    @pytest.mark.parametrize(
-        ("left", "right", "precision", "expected"),
-        [
-            (date_time(year=2023), date_time(year=2024), 1, -1),
-            (date_time(year=2025), date_time(year=2024), 1, 1),
-            (date_time(year=2024), date_time(year=2024), 1, 0),
-            (date_time(year=2024, month=2), date_time(year=2024, month=3), 2, -1),
-            (date_time(year=2024, month=4), date_time(year=2024, month=3), 2, 1),
-            (date_time(year=2024, month=3), date_time(year=2024, month=3), 2, 0),
-            (date_time(year=2024, month=3, day=1), date_time(year=2024, month=3, day=2), 3, -1),
-            (date_time(year=2024, month=3, day=3), date_time(year=2024, month=3, day=2), 3, 1),
-            (date_time(year=2024, month=3, day=2), date_time(year=2024, month=3, day=2), 3, 0),
-            (date_time(year=2024, month=3, day=2, hour=7), date_time(year=2024, month=3, day=2, hour=8), 4, -1),
-            (date_time(year=2024, month=3, day=2, hour=9), date_time(year=2024, month=3, day=2, hour=8), 4, 1),
-            (date_time(year=2024, month=3, day=2, hour=8), date_time(year=2024, month=3, day=2, hour=8), 4, 0),
-        ],
-    )
-    def test_datetime_comparison_stops_at_the_requested_precision(
-        self, left: FHIRDateTime, right: FHIRDateTime, precision: int, expected: int
-    ) -> None:
-        assert _compare_datetime_to_precision(left, right, precision) == expected
-
-    @pytest.mark.parametrize(
-        ("left_minute", "right_minute", "expected"),
-        [(20, 30, -1), (40, 30, 1), (30, 30, 0)],
-    )
-    def test_datetime_comparison_at_minute_precision(self, left_minute: int, right_minute: int, expected: int) -> None:
-        left = date_time(year=2024, month=3, day=1, hour=8, minute=left_minute)
-        right = date_time(year=2024, month=3, day=1, hour=8, minute=right_minute)
-        assert _compare_datetime_to_precision(left, right, 5) == expected
-
-    @pytest.mark.parametrize(
-        ("left_second", "right_second", "expected"),
-        [(10, 15, -1), (20, 15, 1), (15, 15, 0)],
-    )
-    def test_datetime_comparison_at_second_precision(self, left_second: int, right_second: int, expected: int) -> None:
-        left = date_time(year=2024, month=3, day=1, hour=8, minute=30, second=left_second)
-        right = date_time(year=2024, month=3, day=1, hour=8, minute=30, second=right_second)
-        assert _compare_datetime_to_precision(left, right, 6) == expected
-
-    @pytest.mark.parametrize(
-        ("left_millisecond", "right_millisecond", "expected"),
-        [(100, 250, -1), (400, 250, 1), (250, 250, 0)],
-    )
-    def test_datetime_comparison_at_millisecond_precision(
-        self, left_millisecond: int, right_millisecond: int, expected: int
-    ) -> None:
-        left = date_time(year=2024, month=3, day=1, hour=8, minute=30, second=15, millisecond=left_millisecond)
-        right = date_time(year=2024, month=3, day=1, hour=8, minute=30, second=15, millisecond=right_millisecond)
-        assert _compare_datetime_to_precision(left, right, 7) == expected
-
-    @pytest.mark.parametrize(
-        ("left", "right", "precision", "expected"),
-        [
-            (FHIRTime(hour=7), FHIRTime(hour=8), 1, -1),
-            (FHIRTime(hour=9), FHIRTime(hour=8), 1, 1),
-            (FHIRTime(hour=8), FHIRTime(hour=8), 1, 0),
-            (FHIRTime(hour=8, minute=20), FHIRTime(hour=8, minute=30), 2, -1),
-            (FHIRTime(hour=8, minute=40), FHIRTime(hour=8, minute=30), 2, 1),
-            (FHIRTime(hour=8, minute=30), FHIRTime(hour=8, minute=30), 2, 0),
-            (FHIRTime(hour=8, minute=30, second=10), FHIRTime(hour=8, minute=30, second=15), 3, -1),
-            (FHIRTime(hour=8, minute=30, second=20), FHIRTime(hour=8, minute=30, second=15), 3, 1),
-            (FHIRTime(hour=8, minute=30, second=15), FHIRTime(hour=8, minute=30, second=15), 3, 0),
-            (
-                FHIRTime(hour=8, minute=30, second=15, millisecond=100),
-                FHIRTime(hour=8, minute=30, second=15, millisecond=250),
-                4,
-                -1,
-            ),
-            (
-                FHIRTime(hour=8, minute=30, second=15, millisecond=400),
-                FHIRTime(hour=8, minute=30, second=15, millisecond=250),
-                4,
-                1,
-            ),
-            (
-                FHIRTime(hour=8, minute=30, second=15, millisecond=250),
-                FHIRTime(hour=8, minute=30, second=15, millisecond=250),
-                4,
-                0,
-            ),
-        ],
-    )
-    def test_time_comparison_stops_at_the_requested_precision(
-        self, left: FHIRTime, right: FHIRTime, precision: int, expected: int
-    ) -> None:
-        assert _compare_time_to_precision(left, right, precision) == expected
-
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [(Decimal("1.230"), 3), (Decimal("100"), 0), (Decimal("NaN"), 0), (Decimal("Infinity"), 0)],
-    )
-    def test_quantity_precision(self, value: Decimal, expected: int) -> None:
-        assert _get_quantity_precision(value) == expected
-
-
 class TestComparableFunction:
     """Tests for the comparable() function on quantities."""
 
@@ -504,12 +372,12 @@ class TestTypeChecking:
         [(True, "Boolean"), (5, "Integer"), (1.5, "Decimal"), ("final", "String")],
     )
     def test_a_fhir_element_is_not_a_system_type(self, value: Any, type_name: str) -> None:
-        wrapped = _PrimitiveWithExtension(value, element_name="field", resource_type="Observation")
+        wrapped = FhirPrimitive(value, element_name="field", resource_type="Observation")
         assert fn_is(EvaluationContext(), [wrapped], type_name) == [False]
         assert fn_is(EvaluationContext(), [value], type_name) == [True]
 
     def test_a_fhir_element_type_is_not_a_system_type(self) -> None:
-        wrapped = _PrimitiveWithExtension("final", element_name="status", resource_type="Observation")
+        wrapped = FhirPrimitive("final", element_name="status", resource_type="Observation")
         assert fn_is(EvaluationContext(), [wrapped], "System.code") == [False]
         assert fn_is(EvaluationContext(), [wrapped], "code") == [True]
 
@@ -534,10 +402,10 @@ class TestTypeChecking:
     @pytest.mark.parametrize(
         ("item", "type_name", "expected"),
         [
-            ({"_fhir_type": "Age", "value": 5}, "Quantity", True),
-            ({"_fhir_type": "Age", "value": 5}, "Age", True),
-            ({"_fhir_type": "Age", "value": 5}, "Duration", False),
-            ({"_fhir_type": "Age", "value": 5}, "Coding", False),
+            (ChoiceElement({"value": 5}, "Age"), "Quantity", True),
+            (ChoiceElement({"value": 5}, "Age"), "Age", True),
+            (ChoiceElement({"value": 5}, "Age"), "Duration", False),
+            (ChoiceElement({"value": 5}, "Age"), "Coding", False),
         ],
     )
     def test_a_choice_type_carries_its_own_type_name(self, item: Any, type_name: str, expected: bool) -> None:
@@ -560,13 +428,13 @@ class TestTypeChecking:
         assert fn_is(EvaluationContext(), [item], type_name) == [True]
 
     def test_a_string_subtype_is_a_string_for_is_but_not_for_as(self) -> None:
-        wrapped = _PrimitiveWithExtension("final", element_name="status", resource_type="Observation")
+        wrapped = FhirPrimitive("final", element_name="status", resource_type="Observation")
         assert fn_is(EvaluationContext(), [wrapped], "string") == [True]
         assert fn_as(EvaluationContext(), [wrapped], "string") == []
         assert fn_as(EvaluationContext(), [wrapped], "code") == [wrapped]
 
     def test_a_uri_subtype_is_a_uri(self) -> None:
-        url = _PrimitiveWithExtension("http://example.org/Questionnaire/1", element_name="url", resource_type=None)
+        url = FhirPrimitive("http://example.org/Questionnaire/1", element_name="url", resource_type=None)
         assert fn_is(EvaluationContext(), [url], "uri") == [True]
 
     def test_a_plain_string_carries_no_fhir_element_type(self) -> None:
@@ -597,7 +465,7 @@ class TestTypeChecking:
         [(True, "boolean"), (5, "integer"), (1.5, "decimal"), ("final", "string")],
     )
     def test_a_wrapped_primitive_reads_as_a_fhir_type(self, value: Any, expected_name: str) -> None:
-        wrapped = _PrimitiveWithExtension(value, element_name="field", resource_type="Observation")
+        wrapped = FhirPrimitive(value, element_name="field", resource_type="Observation")
         assert fn_type(EvaluationContext(), [wrapped]) == [{"namespace": "FHIR", "name": expected_name}]
 
     @pytest.mark.parametrize(

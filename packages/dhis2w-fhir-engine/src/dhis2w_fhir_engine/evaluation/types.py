@@ -1,6 +1,7 @@
 """Type system shared between FHIRPath and CQL."""
 
 import re
+from calendar import monthrange
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
@@ -29,6 +30,25 @@ class FHIRPathType(Enum):
     NULL = "Null"
 
 
+#: The calendar durations under one name each. What is a fixed length of time is named by its UCUM code.
+_CALENDAR_UNITS: dict[str, str] = {
+    "years": "year",
+    "months": "month",
+    "week": "wk",
+    "weeks": "wk",
+    "day": "d",
+    "days": "d",
+    "hour": "h",
+    "hours": "h",
+    "minute": "min",
+    "minutes": "min",
+    "second": "s",
+    "seconds": "s",
+    "millisecond": "ms",
+    "milliseconds": "ms",
+}
+
+
 class Quantity(BaseModel):
     """FHIRPath Quantity type with value and unit."""
 
@@ -39,24 +59,51 @@ class Quantity(BaseModel):
     # Original unit name for calendar durations (e.g., "week" instead of "wk")
     original_unit: str | None = None
 
-    def _convert_for_comparison(self, other: "Quantity") -> tuple[Decimal, Decimal] | None:
-        """Try to convert both quantities to comparable units."""
-        if self.unit == other.unit:
-            return (self.value, other.value)
-        # Try unit conversion
-        try:
-            from dhis2w_fhir_engine.evaluation.units import convert_quantity
+    def comparable_with(self, other: "Quantity") -> tuple[Decimal, Decimal] | None:
+        """Return both magnitudes in this quantity's unit, or None when the two measure different things.
 
-            converted = convert_quantity(other.value, other.unit, self.unit)
-            if converted is not None:
-                return (self.value, Decimal(str(converted)))
-        except (ImportError, ValueError):
-            pass
-        return None
+        A week, a day and everything shorter is the same length under its calendar name and its UCUM code.
+        A calendar month or year is not a UCUM `mo` or `a`, and compares only with its own kind.
+        """
+        unit, other_unit = _CALENDAR_UNITS.get(self.unit, self.unit), _CALENDAR_UNITS.get(other.unit, other.unit)
+        if unit == other_unit:
+            return (self.value, other.value)
+        if (unit, other_unit) == ("year", "month"):
+            return (self.value, other.value / 12)
+        if (unit, other_unit) == ("month", "year"):
+            return (self.value, other.value * 12)
+        if "month" in (unit, other_unit) or "year" in (unit, other_unit):
+            return None
+        from dhis2w_fhir_engine.evaluation.units import convert_quantity
+
+        try:
+            converted = convert_quantity(other.value, other_unit, unit)
+        except ValueError:
+            return None
+        return None if converted is None else (self.value, Decimal(str(converted)))
+
+    def converted_to(self, unit: str) -> "Quantity | None":
+        """Return the same amount in another unit, or None when the unit measures something else."""
+        magnitudes = Quantity(value=Decimal(1), unit=unit).comparable_with(self)
+        return None if magnitudes is None else Quantity(value=magnitudes[1], unit=unit)
+
+    def combined_with(self, other: "Quantity", sign: int = 1) -> "Quantity | None":
+        """Add another quantity, or with a `sign` of -1 take it away, in the finer unit of the two.
+
+        None when they measure different things.
+        """
+        magnitudes = self.comparable_with(other)
+        if magnitudes is None:
+            return None
+        if self.unit != other.unit and other.value and abs(magnitudes[1]) < abs(other.value):
+            turned = other.comparable_with(self)
+            if turned is not None:
+                return Quantity(value=turned[1] + sign * turned[0], unit=other.unit)
+        return Quantity(value=magnitudes[0] + sign * magnitudes[1], unit=self.unit)
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Quantity):
-            result = self._convert_for_comparison(other)
+            result = self.comparable_with(other)
             if result:
                 return result[0] == result[1]
             return False
@@ -65,7 +112,7 @@ class Quantity(BaseModel):
     def __lt__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
-        result = self._convert_for_comparison(other)
+        result = self.comparable_with(other)
         if result:
             return result[0] < result[1]
         raise TypeError(f"Cannot compare quantities with incompatible units: {self.unit} and {other.unit}")
@@ -73,7 +120,7 @@ class Quantity(BaseModel):
     def __le__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
-        result = self._convert_for_comparison(other)
+        result = self.comparable_with(other)
         if result:
             return result[0] <= result[1]
         raise TypeError(f"Cannot compare quantities with incompatible units: {self.unit} and {other.unit}")
@@ -81,7 +128,7 @@ class Quantity(BaseModel):
     def __gt__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
-        result = self._convert_for_comparison(other)
+        result = self.comparable_with(other)
         if result:
             return result[0] > result[1]
         raise TypeError(f"Cannot compare quantities with incompatible units: {self.unit} and {other.unit}")
@@ -89,7 +136,7 @@ class Quantity(BaseModel):
     def __ge__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
-        result = self._convert_for_comparison(other)
+        result = self.comparable_with(other)
         if result:
             return result[0] >= result[1]
         raise TypeError(f"Cannot compare quantities with incompatible units: {self.unit} and {other.unit}")
@@ -189,6 +236,18 @@ class Quantity(BaseModel):
         return f"{self.value} '{self.unit}'"
 
 
+def _on_the_calendar(year: int, month: int | None, day: int | None) -> bool:
+    """Whether a year, a month and a day, as far as they are stated, name a date there is."""
+    if year < 1 or not 1 <= (1 if month is None else month) <= 12:
+        return False
+    return day is None or 1 <= day <= monthrange(year, month or 1)[1]
+
+
+def _on_the_clock(hour: int | None, minute: int | None, second: int | None) -> bool:
+    """Whether an hour, a minute and a second, as far as they are stated, name a time of day."""
+    return (hour or 0) < 24 and (minute or 0) < 60 and (second or 0) < 60
+
+
 class FHIRDate(BaseModel):
     """FHIRPath Date type with partial precision support."""
 
@@ -206,7 +265,7 @@ class FHIRDate(BaseModel):
             year = int(match.group(1))
             month = int(match.group(2)) if match.group(2) else None
             day = int(match.group(3)) if match.group(3) else None
-            return cls(year=year, month=month, day=day)
+            return cls(year=year, month=month, day=day) if _on_the_calendar(year, month, day) else None
         return None
 
     def to_date(self) -> date | None:
@@ -292,12 +351,10 @@ class FHIRDateTime(BaseModel):
         # This indicates DateTime type (vs Date) even without time components
         partial_match = re.match(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?T$", value)
         if partial_match:
-            groups = partial_match.groups()
-            return cls(
-                year=int(groups[0]),
-                month=int(groups[1]) if groups[1] else None,
-                day=int(groups[2]) if groups[2] else None,
-            )
+            year, month, day = (int(group) if group else None for group in partial_match.groups())
+            if year is None or not _on_the_calendar(year, month, day):
+                return None
+            return cls(year=year, month=month, day=day)
 
         # Pattern: YYYY[-MM[-DD[Thh[:mm[:ss[.fff]]][tz]]]]
         pattern = (
@@ -312,13 +369,16 @@ class FHIRDateTime(BaseModel):
                 # Convert fractional seconds to milliseconds
                 frac = groups[6][:3].ljust(3, "0")
                 ms = int(frac)
+            year, month, day, hour, minute, second = (int(group) if group else None for group in groups[:6])
+            if year is None or not _on_the_calendar(year, month, day) or not _on_the_clock(hour, minute, second):
+                return None
             return cls(
-                year=int(groups[0]),
-                month=int(groups[1]) if groups[1] else None,
-                day=int(groups[2]) if groups[2] else None,
-                hour=int(groups[3]) if groups[3] else None,
-                minute=int(groups[4]) if groups[4] else None,
-                second=int(groups[5]) if groups[5] else None,
+                year=year,
+                month=month,
+                day=day,
+                hour=hour,
+                minute=minute,
+                second=second,
                 millisecond=ms,
                 tz_offset=groups[7],
             )

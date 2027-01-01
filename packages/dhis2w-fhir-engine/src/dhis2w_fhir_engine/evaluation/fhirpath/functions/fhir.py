@@ -5,6 +5,7 @@ from typing import Any
 from ...context import EvaluationContext
 from ...exceptions import FHIRPathError
 from ...functions import FunctionRegistry
+from ..values import FhirPrimitive
 
 
 @FunctionRegistry.register("resolve")
@@ -42,16 +43,13 @@ def fn_extension(ctx: EvaluationContext, collection: list[Any], url: str) -> lis
     Looks for extensions in the 'extension' property of each element
     and filters by the 'url' property.
 
-    For primitives with extensions (wrapped in _PrimitiveWithExtension),
+    For primitives with extensions (a FhirPrimitive),
     looks in the extension_data.
     """
-    # Import here to avoid circular imports
-    from ..visitor import _PrimitiveWithExtension
-
     result = []
     for item in collection:
         # Handle primitives with extensions
-        if isinstance(item, _PrimitiveWithExtension):
+        if isinstance(item, FhirPrimitive):
             # The `_field` sibling comes straight from the resource JSON, so its shape is unchecked.
             ext_data: Any = item.extension_data
             if isinstance(ext_data, dict):

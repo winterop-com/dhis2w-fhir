@@ -13,6 +13,7 @@ interoperability with other CQL implementations.
 # pyright: reportIncompatibleMethodOverride=false, reportOptionalMemberAccess=false
 # pyright: reportAttributeAccessIssue=false
 
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -22,9 +23,11 @@ from antlr4 import CommonTokenStream, InputStream  # type: ignore[import-untyped
 from ...generated.cql.cqlLexer import cqlLexer
 from ...generated.cql.cqlParser import cqlParser
 from ...generated.cql.cqlVisitor import cqlVisitor
+from ..cql.literals import unquoted
+from ..cql.timing import TimingPhrase, TimingRelation, quantity_of_phrase, read_timing_phrase
 from ..exceptions import CQLError
-from ..parsing import require_end_of_input
-from ..types import FHIRDate, FHIRDateTime, FHIRTime
+from ..parsing import ThrowingErrorListener, require_end_of_input
+from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 from .exceptions import ELMValidationError
 from .loader import ELMLoader
 from .models.library import ELMLibrary
@@ -98,6 +101,93 @@ def _offset_hours(tz_offset: str) -> str:
     return str(sign * (hours + minutes / 60))
 
 
+class _SyntaxErrorListener(ThrowingErrorListener):
+    """Error listener that refuses CQL with a syntax error, which would otherwise be exported in part."""
+
+    error_type = ELMValidationError
+
+
+def _parser_of(source: str) -> cqlParser:
+    """Return a parser of CQL source that raises on the first syntax error."""
+    lexer = cqlLexer(InputStream(source))
+    parser = cqlParser(CommonTokenStream(lexer))
+    for recognizer in (lexer, parser):
+        recognizer.removeErrorListeners()
+        recognizer.addErrorListener(_SyntaxErrorListener())
+    return parser
+
+
+def _written(ctx: Any) -> str:
+    """Return the source text a parse context was read from."""
+    return str(ctx.start.getInputStream().getText(ctx.start.start, ctx.stop.stop))
+
+
+#: The ELM expression each timing relation is, as the relation itself and as its proper form.
+_RELATION_NODES: dict[TimingRelation, tuple[str, str]] = {
+    TimingRelation.SAME: ("SameAs", "SameAs"),
+    TimingRelation.SAME_OR_BEFORE: ("SameOrBefore", "SameOrBefore"),
+    TimingRelation.SAME_OR_AFTER: ("SameOrAfter", "SameOrAfter"),
+    TimingRelation.INCLUDES: ("Includes", "ProperIncludes"),
+    TimingRelation.INCLUDED_IN: ("IncludedIn", "ProperIncludedIn"),
+    TimingRelation.BEFORE: ("Before", "Before"),
+    TimingRelation.AFTER: ("After", "After"),
+    TimingRelation.MEETS: ("Meets", "Meets"),
+    TimingRelation.MEETS_BEFORE: ("MeetsBefore", "MeetsBefore"),
+    TimingRelation.MEETS_AFTER: ("MeetsAfter", "MeetsAfter"),
+    TimingRelation.OVERLAPS: ("Overlaps", "Overlaps"),
+    TimingRelation.OVERLAPS_BEFORE: ("OverlapsBefore", "OverlapsBefore"),
+    TimingRelation.OVERLAPS_AFTER: ("OverlapsAfter", "OverlapsAfter"),
+    TimingRelation.STARTS: ("Starts", "Starts"),
+    TimingRelation.ENDS: ("Ends", "Ends"),
+}
+
+#: The expressions that are an interval whatever is in them, and the ones nothing in the source says it of.
+_INTERVAL_NODES = frozenset({"Interval"})
+_UNTYPED_NODES = frozenset(
+    {"Property", "AliasRef", "QueryLetRef", "OperandRef", "ExpressionRef", "ParameterRef", "FunctionRef", "First"}
+    | {"Last", "Indexer", "SingletonFrom", "If", "Case", "Coalesce", "Union", "Intersect", "Except", "As", "Query"}
+)
+
+
+def _is_interval(node: dict[str, Any], written: str) -> bool:
+    """Report whether an operand is an interval, which decides where a distance to it is measured from.
+
+    Raises:
+        ELMValidationError: The operand is a reference, and the source does not say what it refers to is.
+    """
+    if node.get("type") in _INTERVAL_NODES:
+        return True
+    if node.get("type") in _UNTYPED_NODES:
+        raise ELMValidationError(
+            f"No ELM is written for `{written}`: it measures a distance, and whether its operands are points or "
+            "intervals is not stated - name the boundaries with `start of` and `end of`"
+        )
+    return False
+
+
+def _with_precision(node: dict[str, Any], precision: str | None) -> dict[str, Any]:
+    """Return an expression with the precision it compares at, where it names one."""
+    return node if precision is None else {**node, "precision": precision.capitalize()}
+
+
+def _context_definition(context: str) -> dict[str, Any] | None:
+    """Return the definition ELM gives the resource of a context, which is what `Patient` refers to."""
+    if context == "Unfiltered":
+        return None
+    retrieve = {"type": "Retrieve", "dataType": f"{{http://hl7.org/fhir}}{context}"}
+    return {"name": context, "context": context, "expression": {"type": "SingletonFrom", "operand": retrieve}}
+
+
+def _integer(value: int) -> dict[str, Any]:
+    """Return an integer literal."""
+    return {"type": "Literal", "valueType": _elm_type("Integer"), "value": str(value)}
+
+
+def _singular(precision: str) -> str:
+    """Return a plural precision keyword as the ELM precision it names."""
+    return precision.lower().removesuffix("s").capitalize()
+
+
 class ELMSerializer(cqlVisitor):
     """Converts CQL parse trees to ELM JSON/models.
 
@@ -118,6 +208,12 @@ class ELMSerializer(cqlVisitor):
         self._alias_scopes: list[set[str]] = []
         self._let_scopes: list[set[str]] = []
         self._operand_scopes: list[set[str]] = []
+        self._functions: set[str] = set()
+        self._includes: set[str] = set()
+        #: Whether a sort clause is read, whose bare names are elements of what is sorted
+        self._sorting = False
+        #: What kind of ELM reference each name a library declares is referred to by
+        self._declared: dict[str, str] = {}
 
     # =========================================================================
     # Query Scope
@@ -134,7 +230,38 @@ class ELMSerializer(cqlVisitor):
         for scope in reversed(self._operand_scopes):
             if name in scope:
                 return {"type": "OperandRef", "name": name}
-        return {"type": "ExpressionRef", "name": name}
+        if self._sorting and name not in self._declared:
+            return {"type": "Property", "path": name, "source": {"type": "AliasRef", "name": "$this"}}
+        return {"type": self._declared.get(name, "ExpressionRef"), "name": name}
+
+    def _declare(self, ctx: cqlParser.LibraryContext) -> None:
+        """Note what each name of a library is, before anything that refers to one is serialized."""
+        kinds = {
+            cqlParser.ParameterDefinitionContext: "ParameterRef",
+            cqlParser.CodesystemDefinitionContext: "CodeSystemRef",
+            cqlParser.ValuesetDefinitionContext: "ValueSetRef",
+            cqlParser.CodeDefinitionContext: "CodeRef",
+            cqlParser.ConceptDefinitionContext: "ConceptRef",
+        }
+        self._declared = {}
+        self._functions = set()
+        self._includes = set()
+        for definition in _child_contexts(ctx.definition()):
+            for child in definition.getChildren():
+                kind = kinds.get(type(child))
+                if kind is not None:
+                    self._declared[self._get_identifier_text(child.identifier())] = kind
+                if isinstance(child, cqlParser.FunctionDefinitionContext):
+                    self._functions.add(self._get_identifier_text(child.identifierOrFunctionIdentifier()))
+                if isinstance(child, cqlParser.IncludeDefinitionContext):
+                    local = child.localIdentifier() or child.qualifiedIdentifier()
+                    self._includes.add(self._get_identifier_text(local).rpartition(".")[2])
+        for statement in _child_contexts(ctx.statement()):
+            for child in statement.getChildren():
+                if isinstance(child, cqlParser.ExpressionDefinitionContext):
+                    self._declared[self._get_identifier_text(child.identifier())] = "ExpressionRef"
+                elif isinstance(child, cqlParser.FunctionDefinitionContext):
+                    self._functions.add(self._get_identifier_text(child.identifierOrFunctionIdentifier()))
 
     def serialize_library(self, source: str) -> dict[str, Any]:
         """Serialize CQL source to ELM dictionary.
@@ -189,22 +316,28 @@ class ELMSerializer(cqlVisitor):
 
     def _parse_library(self, source: str) -> cqlParser.LibraryContext:
         """Parse CQL library source code."""
-        input_stream = InputStream(source)
-        lexer = cqlLexer(input_stream)
-        token_stream = CommonTokenStream(lexer)
-        parser = cqlParser(token_stream)
+        parser = _parser_of(source)
         library_context: cqlParser.LibraryContext = parser.library()
         return library_context
 
     def _parse_expression(self, expression: str) -> cqlParser.ExpressionContext:
         """Parse a single CQL expression, which must be the whole of the text it was given."""
-        input_stream = InputStream(expression)
-        lexer = cqlLexer(input_stream)
-        token_stream = CommonTokenStream(lexer)
-        parser = cqlParser(token_stream)
+        parser = _parser_of(expression)
         expression_context: cqlParser.ExpressionContext = parser.expression()
         require_end_of_input(parser, CQLError)
         return expression_context
+
+    def visitChildren(self, node: Any) -> Any:
+        """Pass a rule that only wraps another through to it, and refuse any other rule without its own method.
+
+        Raises:
+            ELMValidationError: The rule says something of its own, which would be missing from the ELM.
+        """
+        children = list(node.getChildren())
+        wrapped = [child for child in children if hasattr(child, "getRuleIndex")]
+        if len(children) == 1 and wrapped:
+            return self.visit(wrapped[0])
+        raise ELMValidationError(f"No ELM is written for `{_written(node)}`")
 
     def _visit_node(self, tree: Any) -> dict[str, Any]:
         """Dispatch the generated visitor at a parse-tree node and return the ELM node it builds."""
@@ -234,20 +367,13 @@ class ELMSerializer(cqlVisitor):
             return text[1:-1]
         return text
 
-    def _unquote_string(self, text: str) -> str:
-        """Remove quotes from a string literal."""
-        if text.startswith("'") and text.endswith("'"):
-            return text[1:-1].replace("''", "'")
-        if text.startswith('"') and text.endswith('"'):
-            return text[1:-1].replace('""', '"')
-        return text
-
     # =========================================================================
     # Library Structure
     # =========================================================================
 
     def visitLibrary(self, ctx: cqlParser.LibraryContext) -> dict[str, Any]:
         """Visit library and build ELM library structure."""
+        self._declare(ctx)
         # Initialize library structure
         library: dict[str, Any] = {
             "library": {
@@ -293,6 +419,9 @@ class ELMSerializer(cqlVisitor):
                     library["library"]["concepts"]["def"].append(result["value"])
                 elif result_type == "context":
                     library["library"]["contexts"]["def"].append(result["value"])
+                    resource = _context_definition(result["value"]["name"])
+                    if resource is not None and resource not in library["library"]["statements"]["def"]:
+                        library["library"]["statements"]["def"].append(resource)
                 elif result_type == "definition" or result_type == "function":
                     library["library"]["statements"]["def"].append(result["value"])
 
@@ -312,7 +441,7 @@ class ELMSerializer(cqlVisitor):
         version = None
         version_ctx = ctx.versionSpecifier()
         if version_ctx:
-            version = self._unquote_string(version_ctx.getText())
+            version = unquoted(version_ctx.getText())
 
         self._library_name = name
         self._library_version = version
@@ -331,7 +460,7 @@ class ELMSerializer(cqlVisitor):
         version = None
         version_ctx = ctx.versionSpecifier()
         if version_ctx:
-            version = self._unquote_string(version_ctx.getText())
+            version = unquoted(version_ctx.getText())
 
         result: dict[str, Any] = {"localIdentifier": model}
         if model == "FHIR":
@@ -351,7 +480,7 @@ class ELMSerializer(cqlVisitor):
         version = None
         version_ctx = ctx.versionSpecifier()
         if version_ctx:
-            version = self._unquote_string(version_ctx.getText())
+            version = unquoted(version_ctx.getText())
 
         alias = library
         local_id = ctx.localIdentifier()
@@ -383,26 +512,26 @@ class ELMSerializer(cqlVisitor):
     def visitCodesystemDefinition(self, ctx: cqlParser.CodesystemDefinitionContext) -> dict[str, Any]:
         """Visit codesystem definition."""
         name = self._get_identifier_text(ctx.identifier())
-        cs_id = self._unquote_string(ctx.codesystemId().getText())
+        cs_id = unquoted(ctx.codesystemId().getText())
 
         result: dict[str, Any] = {"name": name, "id": cs_id, "accessLevel": "Public"}
 
         version_ctx = ctx.versionSpecifier()
         if version_ctx:
-            result["version"] = self._unquote_string(version_ctx.getText())
+            result["version"] = unquoted(version_ctx.getText())
 
         return {"_type": "codesystem", "value": result}
 
     def visitValuesetDefinition(self, ctx: cqlParser.ValuesetDefinitionContext) -> dict[str, Any]:
         """Visit valueset definition."""
         name = self._get_identifier_text(ctx.identifier())
-        vs_id = self._unquote_string(ctx.valuesetId().getText())
+        vs_id = unquoted(ctx.valuesetId().getText())
 
         result: dict[str, Any] = {"name": name, "id": vs_id, "accessLevel": "Public"}
 
         version_ctx = ctx.versionSpecifier()
         if version_ctx:
-            result["version"] = self._unquote_string(version_ctx.getText())
+            result["version"] = unquoted(version_ctx.getText())
 
         # Process codesystems
         cs_ctx = ctx.codesystems()
@@ -418,7 +547,7 @@ class ELMSerializer(cqlVisitor):
     def visitCodeDefinition(self, ctx: cqlParser.CodeDefinitionContext) -> dict[str, Any]:
         """Visit code definition."""
         name = self._get_identifier_text(ctx.identifier())
-        code = self._unquote_string(ctx.codeId().getText())
+        code = unquoted(ctx.codeId().getText())
         codesystem = self._get_identifier_text(ctx.codesystemIdentifier())
 
         result: dict[str, Any] = {
@@ -430,7 +559,7 @@ class ELMSerializer(cqlVisitor):
 
         display_ctx = ctx.displayClause() if hasattr(ctx, "displayClause") else None
         if display_ctx:
-            result["display"] = self._unquote_string(display_ctx.STRING().getText())
+            result["display"] = unquoted(display_ctx.STRING().getText())
 
         return {"_type": "code", "value": result}
 
@@ -446,7 +575,7 @@ class ELMSerializer(cqlVisitor):
 
         display_ctx = ctx.displayClause() if hasattr(ctx, "displayClause") else None
         if display_ctx:
-            result["display"] = self._unquote_string(display_ctx.STRING().getText())
+            result["display"] = unquoted(display_ctx.STRING().getText())
 
         return {"_type": "concept", "value": result}
 
@@ -483,8 +612,9 @@ class ELMSerializer(cqlVisitor):
         parameter_names: set[str] = set()
         for operand in _child_contexts(ctx.operandDefinition()):
             param_name = self._get_identifier_text(operand.referentialIdentifier())
-            param_type = operand.typeSpecifier().getText() if operand.typeSpecifier() else "Any"
-            operands.append({"name": param_name, "operandTypeSpecifier": self._make_named_type_specifier(param_type)})
+            operands.append(
+                {"name": param_name, "operandTypeSpecifier": self._serialize_type_specifier(operand.typeSpecifier())}
+            )
             parameter_names.add(param_name)
 
         result: dict[str, Any] = {
@@ -525,23 +655,25 @@ class ELMSerializer(cqlVisitor):
 
     def _serialize_type_specifier(self, ctx: Any) -> dict[str, Any]:
         """Serialize a type specifier context to ELM."""
-        text = ctx.getText()
+        return self._type_specifier(ctx.getText())
 
+    def _type_specifier(self, text: str) -> dict[str, Any]:
+        """Return the specifier of a type as CQL writes it."""
         # Check for list type
         if text.startswith("List<") and text.endswith(">"):
             inner = text[5:-1]
-            return {"type": "ListTypeSpecifier", "elementType": self._make_named_type_specifier(inner)}
+            return {"type": "ListTypeSpecifier", "elementType": self._type_specifier(inner)}
 
         # Check for interval type
         if text.startswith("Interval<") and text.endswith(">"):
             inner = text[9:-1]
-            return {"type": "IntervalTypeSpecifier", "pointType": self._make_named_type_specifier(inner)}
+            return {"type": "IntervalTypeSpecifier", "pointType": self._type_specifier(inner)}
 
         # Check for choice type
         if text.startswith("Choice<") and text.endswith(">"):
             inner = text[7:-1]
             choices = [c.strip() for c in inner.split(",")]
-            return {"type": "ChoiceTypeSpecifier", "choice": [self._make_named_type_specifier(c) for c in choices]}
+            return {"type": "ChoiceTypeSpecifier", "choice": [self._type_specifier(c) for c in choices]}
 
         return self._make_named_type_specifier(text)
 
@@ -550,6 +682,7 @@ class ELMSerializer(cqlVisitor):
         # Map CQL types to ELM types
         elm_types = {
             "Integer": f"{ELM_TYPE_PREFIX}Integer",
+            "Long": f"{ELM_TYPE_PREFIX}Long",
             "Decimal": f"{ELM_TYPE_PREFIX}Decimal",
             "String": f"{ELM_TYPE_PREFIX}String",
             "Boolean": f"{ELM_TYPE_PREFIX}Boolean",
@@ -566,10 +699,11 @@ class ELMSerializer(cqlVisitor):
         if type_name in elm_types:
             return {"type": "NamedTypeSpecifier", "name": elm_types[type_name]}
 
-        # Check for FHIR types
-        if "." in type_name:
-            return {"type": "NamedTypeSpecifier", "name": f"{{http://hl7.org/fhir}}{type_name}"}
-
+        model, _, name = type_name.rpartition(".")
+        if model == "System" and name in elm_types:
+            return {"type": "NamedTypeSpecifier", "name": elm_types[name]}
+        if model == "FHIR":
+            type_name = name
         # Default to FHIR namespace for unknown types
         return {"type": "NamedTypeSpecifier", "name": f"{{http://hl7.org/fhir}}{type_name}"}
 
@@ -592,7 +726,7 @@ class ELMSerializer(cqlVisitor):
 
     def visitStringLiteral(self, ctx: cqlParser.StringLiteralContext) -> dict[str, Any]:
         """Visit string literal."""
-        value = self._unquote_string(ctx.getText())
+        value = unquoted(ctx.getText())
         return {"type": "Literal", "valueType": _elm_type("String"), "value": value}
 
     def visitNumberLiteral(self, ctx: cqlParser.NumberLiteralContext) -> dict[str, Any]:
@@ -604,7 +738,7 @@ class ELMSerializer(cqlVisitor):
 
     def visitSimpleStringLiteral(self, ctx: cqlParser.SimpleStringLiteralContext) -> dict[str, Any]:
         """Visit a string literal in a position that admits only simple literals."""
-        value = self._unquote_string(ctx.getText())
+        value = unquoted(ctx.getText())
         return {"type": "Literal", "valueType": _elm_type("String"), "value": value}
 
     def visitSimpleNumberLiteral(self, ctx: cqlParser.SimpleNumberLiteralContext) -> dict[str, Any]:
@@ -676,7 +810,7 @@ class ELMSerializer(cqlVisitor):
         unit = "1"
         unit_ctx = ctx.unit()
         if unit_ctx:
-            unit = self._unquote_string(unit_ctx.getText())
+            unit = unquoted(unit_ctx.getText())
         return {"type": "Quantity", "value": value, "unit": unit}
 
     def visitRatioLiteral(self, ctx: cqlParser.RatioLiteralContext) -> dict[str, Any]:
@@ -747,15 +881,14 @@ class ELMSerializer(cqlVisitor):
     def visitInstanceSelector(self, ctx: cqlParser.InstanceSelectorContext) -> dict[str, Any]:
         """Visit instance selector."""
         type_spec = ctx.namedTypeSpecifier()
-        type_name = type_spec.getText() if type_spec else "Unknown"
-
         elements = []
         for element in _child_contexts(ctx.instanceElementSelector()):
             name = self._get_identifier_text(element.referentialIdentifier())
             value = self._visit_node(element.expression())
             elements.append({"name": name, "value": value})
 
-        return {"type": "Instance", "classType": f"{{http://hl7.org/fhir}}{type_name}", "element": elements}
+        class_type = self._make_named_type_specifier(type_spec.getText().replace('"', ""))["name"]
+        return {"type": "Instance", "classType": class_type, "element": elements}
 
     def visitCodeSelectorTerm(self, ctx: cqlParser.CodeSelectorTermContext) -> dict[str, Any]:
         """Visit code selector term."""
@@ -763,7 +896,7 @@ class ELMSerializer(cqlVisitor):
 
     def visitCodeSelector(self, ctx: cqlParser.CodeSelectorContext) -> dict[str, Any]:
         """Visit code selector."""
-        code = self._unquote_string(ctx.STRING().getText())
+        code = unquoted(ctx.STRING().getText())
         system_ctx = ctx.codesystemIdentifier()
         system = self._get_identifier_text(system_ctx) if system_ctx else ""
 
@@ -771,7 +904,7 @@ class ELMSerializer(cqlVisitor):
 
         display_ctx = ctx.displayClause() if hasattr(ctx, "displayClause") else None
         if display_ctx:
-            result["display"] = self._unquote_string(display_ctx.STRING().getText())
+            result["display"] = unquoted(display_ctx.STRING().getText())
 
         return result
 
@@ -789,7 +922,7 @@ class ELMSerializer(cqlVisitor):
 
         display_ctx = ctx.displayClause() if hasattr(ctx, "displayClause") else None
         if display_ctx:
-            result["display"] = self._unquote_string(display_ctx.STRING().getText())
+            result["display"] = unquoted(display_ctx.STRING().getText())
 
         return result
 
@@ -992,7 +1125,10 @@ class ELMSerializer(cqlVisitor):
         return self._serialize_function_call(name, args)
 
     def _serialize_function_call(self, name: str, args: list[dict[str, Any]]) -> dict[str, Any]:
-        """Serialize a function call to ELM."""
+        """Serialize a function call to ELM: one the library defines by reference, and any other as its own node."""
+        if name in self._functions:
+            return {"type": "FunctionRef", "name": name, "operand": args}
+
         # Single argument functions
         unary_functions = {
             "Abs": "Abs",
@@ -1086,29 +1222,13 @@ class ELMSerializer(cqlVisitor):
         nary_functions = {"Coalesce": "Coalesce"}
 
         # Date/Time functions with special handling
-        if name == "AgeInYears":
-            if args:
-                return {"type": "CalculateAge", "operand": args[0], "precision": "Year"}
-            return {"type": "CalculateAge", "operand": {"type": "Today"}, "precision": "Year"}
-
-        if name == "AgeInMonths":
-            if args:
-                return {"type": "CalculateAge", "operand": args[0], "precision": "Month"}
-            return {"type": "CalculateAge", "operand": {"type": "Today"}, "precision": "Month"}
-
-        if name == "AgeInDays":
-            if args:
-                return {"type": "CalculateAge", "operand": args[0], "precision": "Day"}
-            return {"type": "CalculateAge", "operand": {"type": "Today"}, "precision": "Day"}
-
-        if name == "CalculateAgeInYearsAt":
-            return {"type": "CalculateAgeAt", "operand": args, "precision": "Year"}
-
-        if name == "CalculateAgeInMonthsAt":
-            return {"type": "CalculateAgeAt", "operand": args, "precision": "Month"}
-
-        if name == "CalculateAgeInDaysAt":
-            return {"type": "CalculateAgeAt", "operand": args, "precision": "Day"}
+        age = re.fullmatch(r"(Calculate)?AgeIn(Years|Months|Weeks|Days|Hours|Minutes|Seconds)(At)?", name)
+        if age is not None:
+            birth = {"type": "Property", "path": "birthDate", "source": {"type": "ExpressionRef", "name": "Patient"}}
+            operands = args if age[1] else [birth, *args]
+            kind = "CalculateAgeAt" if len(operands) > 1 else "CalculateAge"
+            operand = operands if len(operands) > 1 else operands[0]
+            return {"type": kind, "operand": operand, "precision": _singular(age[2])}
 
         # Duration functions
         if name in ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds"]:
@@ -1152,12 +1272,19 @@ class ELMSerializer(cqlVisitor):
             }
 
         if name == "ReplaceMatches":
-            return {
-                "type": "ReplaceMatches",
-                "argument": args[0] if args else None,
-                "pattern": args[1] if len(args) > 1 else None,
-                "substitution": args[2] if len(args) > 2 else None,
-            }
+            return {"type": "ReplaceMatches", "operand": args}
+
+        if name in ("PositionOf", "LastPositionOf") and len(args) == 2:
+            return {"type": name, "pattern": args[0], "string": args[1]}
+
+        # ELM has one node for the part of a list `Skip`, `Take` and `Tail` leave
+        if name == "Tail" and len(args) == 1:
+            return {"type": "Slice", "source": args[0], "startIndex": _integer(1), "endIndex": {"type": "Null"}}
+        if name == "Skip" and len(args) == 2:
+            return {"type": "Slice", "source": args[0], "startIndex": args[1], "endIndex": {"type": "Null"}}
+        if name == "Take" and len(args) == 2:
+            end = {"type": "Coalesce", "operand": [args[1], _integer(0)]}
+            return {"type": "Slice", "source": args[0], "startIndex": _integer(0), "endIndex": end}
 
         # No-arg functions
         if name in ["Today", "Now", "TimeOfDay"]:
@@ -1171,7 +1298,10 @@ class ELMSerializer(cqlVisitor):
 
         # Check function maps
         if name in unary_functions:
-            return {"type": unary_functions[name], "operand": args[0] if args else None}
+            node: dict[str, Any] = {"type": unary_functions[name], "operand": args[0] if args else None}
+            if name == "Round" and len(args) > 1:
+                node["precision"] = args[1]
+            return node
 
         if name in binary_functions:
             return {"type": binary_functions[name], "operand": args}
@@ -1185,8 +1315,36 @@ class ELMSerializer(cqlVisitor):
             result["operand"] = args
         return result
 
+    def _included_library(self, ctx: Any) -> str | None:
+        """Return the library an expression names, or None where it is anything else."""
+        name = self._get_identifier_text(ctx)
+        return name if self._is_library(name) else None
+
+    def _is_library(self, name: str) -> bool:
+        """Report whether a name is an included library, and not hidden by something nearer."""
+        scopes = (*self._alias_scopes, *self._let_scopes, *self._operand_scopes)
+        return name in self._includes and not any(name in scope for scope in scopes)
+
+    def _serialize_included(self, library: str, invocation: Any) -> dict[str, Any]:
+        """Serialize a reference to a definition or a function of an included library."""
+        if isinstance(invocation, cqlParser.QualifiedMemberInvocationContext):
+            name = self._get_identifier_text(invocation.referentialIdentifier())
+            return {"type": "ExpressionRef", "libraryName": library, "name": name}
+        function = invocation.qualifiedFunction()
+        parameters = function.paramList()
+        arguments = [] if parameters is None else _child_contexts(parameters.expression())
+        return {
+            "type": "FunctionRef",
+            "libraryName": library,
+            "name": self._get_identifier_text(function.identifierOrFunctionIdentifier()),
+            "operand": [self._visit_node(argument) for argument in arguments],
+        }
+
     def visitInvocationExpressionTerm(self, ctx: cqlParser.InvocationExpressionTermContext) -> dict[str, Any]:
         """Visit invocation expression (method chaining)."""
+        library = self._included_library(ctx.expressionTerm())
+        if library is not None:
+            return self._serialize_included(library, ctx.qualifiedInvocation())
         target = self._visit_node(ctx.expressionTerm())
         invocation = ctx.qualifiedInvocation()
 
@@ -1217,27 +1375,24 @@ class ELMSerializer(cqlVisitor):
         """Visit type expression (as/is)."""
         operand = self._visit_node(ctx.expression())
         type_spec = ctx.typeSpecifier()
-        type_name = type_spec.getText() if type_spec else "Any"
 
         op = ctx.getChild(1).getText().lower()
 
         if op == "as":
-            return {"type": "As", "operand": operand, "asTypeSpecifier": self._make_named_type_specifier(type_name)}
+            return {"type": "As", "operand": operand, "asTypeSpecifier": self._serialize_type_specifier(type_spec)}
         elif op == "is":
-            return {"type": "Is", "operand": operand, "isTypeSpecifier": self._make_named_type_specifier(type_name)}
+            return {"type": "Is", "operand": operand, "isTypeSpecifier": self._serialize_type_specifier(type_spec)}
 
         return operand
 
     def visitCastExpression(self, ctx: cqlParser.CastExpressionContext) -> dict[str, Any]:
         """Visit cast expression."""
         operand = self._visit_node(ctx.expression())
-        type_spec = ctx.typeSpecifier()
-        type_name = type_spec.getText() if type_spec else "Any"
 
         return {
             "type": "As",
             "operand": operand,
-            "asTypeSpecifier": self._make_named_type_specifier(type_name),
+            "asTypeSpecifier": self._serialize_type_specifier(ctx.typeSpecifier()),
             "strict": True,
         }
 
@@ -1246,17 +1401,12 @@ class ELMSerializer(cqlVisitor):
     # =========================================================================
 
     def visitMembershipExpression(self, ctx: cqlParser.MembershipExpressionContext) -> dict[str, Any]:
-        """Visit membership expression (in/contains)."""
-        left = self._visit_node(ctx.expression(0))
-        right = self._visit_node(ctx.expression(1))
-        op = ctx.getChild(1).getText().lower()
-
-        if op == "in":
-            return {"type": "In", "operand": [left, right]}
-        elif op == "contains":
-            return {"type": "Contains", "operand": [left, right]}
-
-        return {"type": "In", "operand": [left, right]}
+        """Visit membership expression (in/contains), with the precision it compares at."""
+        operand = [self._visit_node(ctx.expression(0)), self._visit_node(ctx.expression(1))]
+        specifier = ctx.dateTimePrecisionSpecifier()
+        precision = None if specifier is None else specifier.dateTimePrecision().getText().lower()
+        kind = "In" if ctx.getChild(1).getText().lower() == "in" else "Contains"
+        return _with_precision({"type": kind, "operand": operand}, precision)
 
     def visitInFixSetExpression(self, ctx: cqlParser.InFixSetExpressionContext) -> dict[str, Any]:
         """Visit infix set expression (union/intersect/except)."""
@@ -1301,84 +1451,68 @@ class ELMSerializer(cqlVisitor):
     # =========================================================================
 
     def visitTimingExpression(self, ctx: cqlParser.TimingExpressionContext) -> dict[str, Any]:
-        """Visit timing expression."""
+        """Visit timing expression, as the ELM the specification rewrites each phrase to."""
         left = self._visit_node(ctx.expression(0))
         right = self._visit_node(ctx.expression(1))
-        timing_op = ctx.intervalOperatorPhrase()
+        phrase_ctx = ctx.intervalOperatorPhrase()
+        quantity = quantity_of_phrase(phrase_ctx)
+        offset = None if quantity is None else self._visit_node(quantity)
+        read = None if offset is None else Quantity(value=Decimal(str(offset["value"])), unit=offset.get("unit", "1"))
+        phrase = read_timing_phrase(phrase_ctx, read)
+        if phrase.left_boundary is not None:
+            left = {"type": phrase.left_boundary.capitalize(), "operand": left}
+        if phrase.right_boundary is not None:
+            right = {"type": phrase.right_boundary.capitalize(), "operand": right}
+        if offset is not None:
+            return self._serialize_distance(phrase, offset, left, right, _written(ctx))
+        kind = _RELATION_NODES[phrase.relation][phrase.proper]
+        if phrase.inclusive:
+            kind = f"SameOr{kind}"
+        if phrase.left_boundary is not None and phrase.relation is TimingRelation.INCLUDED_IN:
+            kind = "ProperIn" if phrase.proper else "In"
+        return _with_precision({"type": kind, "operand": [left, right]}, phrase.precision)
 
-        if timing_op:
-            return self._serialize_timing_operator(left, right, timing_op)
+    def _serialize_distance(
+        self, phrase: TimingPhrase, offset: dict[str, Any], left: dict[str, Any], right: dict[str, Any], written: str
+    ) -> dict[str, Any]:
+        """Serialize a phrase that states a distance, such as `3 days or less before`."""
 
-        return {"type": "SameAs", "operand": [left, right]}
+        def moved(kind: str, point: dict[str, Any]) -> dict[str, Any]:
+            """Return a point moved by the distance."""
+            return {"type": kind, "operand": [point, offset]}
 
-    def _serialize_timing_operator(self, left: dict[str, Any], right: dict[str, Any], ctx: Any) -> dict[str, Any]:
-        """Serialize timing operator."""
-        text = ctx.getText().lower()
+        def end(boundary: str, operand: dict[str, Any]) -> dict[str, Any]:
+            """Return the boundary of an operand that is an interval, and a point as it is."""
+            return {"type": boundary, "operand": operand} if _is_interval(operand, written) else operand
 
-        # Handle concurrent timing
-        if "sameas" in text or "same as" in text:
-            result: dict[str, Any] = {"type": "SameAs", "operand": [left, right]}
-            precision = self._extract_precision(text)
-            if precision:
-                result["precision"] = precision
-            return result
-
-        if "sameorbefore" in text or "same or before" in text:
-            result = {"type": "SameOrBefore", "operand": [left, right]}
-            precision = self._extract_precision(text)
-            if precision:
-                result["precision"] = precision
-            return result
-
-        if "sameorafter" in text or "same or after" in text:
-            result = {"type": "SameOrAfter", "operand": [left, right]}
-            precision = self._extract_precision(text)
-            if precision:
-                result["precision"] = precision
-            return result
-
-        # Handle relational timing
-        if "before" in text:
-            return {"type": "Before", "operand": [left, right]}
-
-        if "after" in text:
-            return {"type": "After", "operand": [left, right]}
-
-        if "meets" in text:
-            if "before" in text:
-                return {"type": "MeetsBefore", "operand": [left, right]}
-            if "after" in text:
-                return {"type": "MeetsAfter", "operand": [left, right]}
-            return {"type": "Meets", "operand": [left, right]}
-
-        if "overlaps" in text:
-            if "before" in text:
-                return {"type": "OverlapsBefore", "operand": [left, right]}
-            if "after" in text:
-                return {"type": "OverlapsAfter", "operand": [left, right]}
-            return {"type": "Overlaps", "operand": [left, right]}
-
-        if "starts" in text:
-            return {"type": "Starts", "operand": [left, right]}
-
-        if "ends" in text:
-            return {"type": "Ends", "operand": [left, right]}
-
-        if "during" in text:
-            return {"type": "IncludedIn", "operand": [left, right]}
-
-        if "includes" in text:
-            return {"type": "Includes", "operand": [left, right]}
-
-        return {"type": "SameAs", "operand": [left, right]}
-
-    def _extract_precision(self, text: str) -> str | None:
-        """Extract precision from timing text."""
-        precisions = ["year", "month", "week", "day", "hour", "minute", "second", "millisecond"]
-        for p in precisions:
-            if p in text:
-                return p.capitalize()
-        return None
+        if phrase.relation is TimingRelation.WITHIN:
+            window = {
+                "type": "Interval",
+                "low": moved("Subtract", end("Start", right)),
+                "high": moved("Add", end("End", right)),
+                "lowClosed": not phrase.proper,
+                "highClosed": not phrase.proper,
+            }
+            return {"type": "IncludedIn" if _is_interval(left, written) else "In", "operand": [left, window]}
+        before = phrase.relation is TimingRelation.BEFORE
+        point, anchor = end("End" if before else "Start", left), end("Start" if before else "End", right)
+        limit = moved("Subtract" if before else "Add", anchor)
+        direction = "Before" if before else "After"
+        if phrase.offset_qualifier is None:
+            unit = str(offset.get("unit", "1")).lower().removesuffix("s")
+            return _with_precision({"type": "SameAs", "operand": [point, limit]}, phrase.precision or unit)
+        if phrase.offset_qualifier in ("or more", "ormore", "more than", "morethan"):
+            kind = direction if phrase.offset_qualifier.startswith("more") else f"SameOr{direction}"
+            return _with_precision({"type": kind, "operand": [point, limit]}, phrase.precision)
+        reaches = phrase.offset_qualifier in ("or less", "orless")
+        window = {
+            "type": "Interval",
+            "low": limit if before else anchor,
+            "high": anchor if before else limit,
+            "lowClosed": reaches if before else phrase.inclusive,
+            "highClosed": phrase.inclusive if before else reaches,
+        }
+        return _with_precision({"type": "In", "operand": [point, window]}, phrase.precision)
 
     # =========================================================================
     # Query Expressions
@@ -1466,11 +1600,27 @@ class ELMSerializer(cqlVisitor):
             return self._visit_node(retrieve)
         qualified = ctx.qualifiedIdentifierExpression()
         if qualified is not None:
-            return self._reference_node(self._get_identifier_text(qualified))
+            return self._serialize_path(qualified)
         expression = ctx.expression()
         if expression is not None:
             return self._visit_node(expression)
         return None
+
+    def _serialize_path(self, ctx: Any) -> dict[str, Any]:
+        """Serialize a name, or a path from one such as `E.location` or `Common.Encounters`."""
+        names = [
+            self._get_identifier_text(qualifier.referentialIdentifier())
+            for qualifier in _child_contexts(ctx.qualifierExpression())
+        ]
+        names.append(self._get_identifier_text(ctx.referentialIdentifier()))
+        if len(names) > 1 and self._is_library(names[0]):
+            node: dict[str, Any] = {"type": "ExpressionRef", "libraryName": names[0], "name": names[1]}
+            rest = names[2:]
+        else:
+            node, rest = self._reference_node(names[0]), names[1:]
+        for name in rest:
+            node = {"type": "Property", "path": name, "source": node}
+        return node
 
     def _serialize_let_clause(self, ctx: cqlParser.LetClauseContext) -> list[dict[str, Any]]:
         """Serialize let clause."""
@@ -1579,24 +1729,17 @@ class ELMSerializer(cqlVisitor):
 
     def _serialize_sort_clause(self, ctx: cqlParser.SortClauseContext) -> dict[str, Any]:
         """Serialize sort clause."""
-        items = []
+        if ctx.sortDirection() is not None:
+            return {"by": [{"type": "ByDirection", "direction": ctx.sortDirection().getText().lower()}]}
+        items: list[dict[str, Any]] = []
         for sort_item in _child_contexts(ctx.sortByItem()):
-            item: dict[str, Any] = {}
-
-            expr_ctx = sort_item.expressionTerm()
-            if expr_ctx:
-                item["expression"] = self._visit_node(expr_ctx)
-
-            direction = "asc"
-            if "desc" in sort_item.getText().lower():
-                direction = "desc"
-            elif "descending" in sort_item.getText().lower():
-                direction = "descending"
-            elif "ascending" in sort_item.getText().lower():
-                direction = "ascending"
-
-            item["direction"] = direction
-            items.append(item)
+            direction = "asc" if sort_item.sortDirection() is None else sort_item.sortDirection().getText().lower()
+            self._sorting = True
+            try:
+                expression = self._visit_node(sort_item.expressionTerm())
+            finally:
+                self._sorting = False
+            items.append({"type": "ByExpression", "direction": direction, "expression": expression})
 
         return {"by": items}
 
@@ -1617,7 +1760,7 @@ class ELMSerializer(cqlVisitor):
             # Check for code path
             code_path = ctx.codePath() if hasattr(ctx, "codePath") else None
             if code_path:
-                result["codePath"] = self._get_identifier_text(code_path)
+                result["codeProperty"] = self._get_identifier_text(code_path)
 
             term = self.visitTerminology(term_ctx)
             if term is not None and term.get("type") == "Literal":
@@ -1648,7 +1791,15 @@ class ELMSerializer(cqlVisitor):
             return None
         qualified = ctx.qualifiedIdentifierExpression()
         if qualified is not None:
-            return self.visitValueSetRef(qualified)
+            reference = self._serialize_path(qualified)
+            if "libraryName" in reference:
+                raise ELMValidationError(
+                    f"No ELM is written for a retrieve filtered by `{qualified.getText()}`: what it names is declared "
+                    f"in another library - define it in this one, as in `define X: {qualified.getText()}`"
+                )
+            # A name the library does not declare is a value set of the data source, as it was given
+            unknown = reference["type"] == "ExpressionRef" and reference["name"] not in self._declared
+            return self.visitValueSetRef(qualified) if unknown else reference
         expression = ctx.expression()
         if expression is not None:
             return self._visit_node(expression)
@@ -1732,59 +1883,100 @@ class ELMSerializer(cqlVisitor):
     # =========================================================================
 
     def visitDurationExpressionTerm(self, ctx: cqlParser.DurationExpressionTermContext) -> dict[str, Any]:
-        """Visit duration expression."""
+        """Visit duration of an interval (`duration in days of X`)."""
+        return self._serialize_extent("DurationBetween", ctx)
+
+    def visitDifferenceExpressionTerm(self, ctx: cqlParser.DifferenceExpressionTermContext) -> dict[str, Any]:
+        """Visit difference of an interval (`difference in days of X`)."""
+        return self._serialize_extent("DifferenceBetween", ctx)
+
+    def _serialize_extent(self, kind: str, ctx: Any) -> dict[str, Any]:
+        """Serialize the duration or difference between the ends of an interval."""
         operand = self._visit_node(ctx.expressionTerm())
-        text = ctx.getText().lower()
-
-        # Extract duration/difference and precision
-        precisions = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds"]
-
-        for p in precisions:
-            if p in text:
-                precision = p[:-1].capitalize() if p.endswith("s") else p.capitalize()
-                if "durationin" in text.replace(" ", ""):
-                    return {
-                        "type": "DurationBetween",
-                        "precision": precision,
-                        "operand": [{"type": "Start", "operand": operand}, {"type": "End", "operand": operand}],
-                    }
-                elif "differencein" in text.replace(" ", ""):
-                    return {
-                        "type": "DifferenceBetween",
-                        "precision": precision,
-                        "operand": [{"type": "Start", "operand": operand}, {"type": "End", "operand": operand}],
-                    }
-
-        return operand
+        return {
+            "type": kind,
+            "precision": _singular(ctx.pluralDateTimePrecision().getText()),
+            "operand": [{"type": "Start", "operand": operand}, {"type": "End", "operand": operand}],
+        }
 
     def visitDurationBetweenExpression(self, ctx: cqlParser.DurationBetweenExpressionContext) -> dict[str, Any]:
         """Visit duration between expression."""
-        left = self._visit_node(ctx.expressionTerm(0))
-        right = self._visit_node(ctx.expressionTerm(1))
-        text = ctx.getText().lower()
-
-        precisions = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds"]
-
-        for p in precisions:
-            if p in text:
-                precision = p[:-1].capitalize() if p.endswith("s") else p.capitalize()
-                return {"type": "DurationBetween", "precision": precision, "operand": [left, right]}
-
-        return {"type": "DurationBetween", "operand": [left, right]}
+        return self._serialize_between("DurationBetween", ctx)
 
     def visitDifferenceBetweenExpression(self, ctx: cqlParser.DifferenceBetweenExpressionContext) -> dict[str, Any]:
         """Visit difference between expression."""
-        left = self._visit_node(ctx.expressionTerm(0))
-        right = self._visit_node(ctx.expressionTerm(1))
-        text = ctx.getText().lower()
+        return self._serialize_between("DifferenceBetween", ctx)
 
-        precisions = ["year", "month", "week", "day", "hour", "minute", "second", "millisecond"]
+    def _serialize_between(self, kind: str, ctx: Any) -> dict[str, Any]:
+        """Serialize the duration or difference between two points."""
+        operand = [self._visit_node(term) for term in _child_contexts(ctx.expressionTerm())]
+        return {"type": kind, "precision": _singular(ctx.pluralDateTimePrecision().getText()), "operand": operand}
 
-        for p in precisions:
-            if p in text:
-                return {"type": "DifferenceBetween", "precision": p.capitalize(), "operand": [left, right]}
+    # =========================================================================
+    # Operators Over One Term
+    # =========================================================================
 
-        return {"type": "DifferenceBetween", "operand": [left, right]}
+    def visitWidthExpressionTerm(self, ctx: cqlParser.WidthExpressionTermContext) -> dict[str, Any]:
+        """Visit `width of`."""
+        return {"type": "Width", "operand": self._visit_node(ctx.expressionTerm())}
+
+    def visitSuccessorExpressionTerm(self, ctx: cqlParser.SuccessorExpressionTermContext) -> dict[str, Any]:
+        """Visit `successor of`."""
+        return {"type": "Successor", "operand": self._visit_node(ctx.expressionTerm())}
+
+    def visitPredecessorExpressionTerm(self, ctx: cqlParser.PredecessorExpressionTermContext) -> dict[str, Any]:
+        """Visit `predecessor of`."""
+        return {"type": "Predecessor", "operand": self._visit_node(ctx.expressionTerm())}
+
+    def visitElementExtractorExpressionTerm(
+        self, ctx: cqlParser.ElementExtractorExpressionTermContext
+    ) -> dict[str, Any]:
+        """Visit `singleton from`."""
+        return {"type": "SingletonFrom", "operand": self._visit_node(ctx.expressionTerm())}
+
+    def visitPointExtractorExpressionTerm(self, ctx: cqlParser.PointExtractorExpressionTermContext) -> dict[str, Any]:
+        """Visit `point from`."""
+        return {"type": "PointFrom", "operand": self._visit_node(ctx.expressionTerm())}
+
+    def visitTimeUnitExpressionTerm(self, ctx: cqlParser.TimeUnitExpressionTermContext) -> dict[str, Any]:
+        """Visit `year from`, `date from`, `timezoneoffset from` and the rest."""
+        operand = self._visit_node(ctx.expressionTerm())
+        unit = ctx.dateTimeComponent().getText().lower()
+        whole = {"date": "DateFrom", "time": "TimeFrom", "timezoneoffset": "TimezoneOffsetFrom"}
+        if unit in whole or unit == "timezone":
+            return {"type": whole.get(unit, "TimezoneOffsetFrom"), "operand": operand}
+        return {"type": "DateTimeComponentFrom", "precision": _singular(unit), "operand": operand}
+
+    def visitTypeExtentExpressionTerm(self, ctx: cqlParser.TypeExtentExpressionTermContext) -> dict[str, Any]:
+        """Visit `minimum Integer` and `maximum Integer`."""
+        kind = "MinValue" if ctx.getChild(0).getText().lower() == "minimum" else "MaxValue"
+        return {"type": kind, "valueType": self._make_named_type_specifier(ctx.namedTypeSpecifier().getText())["name"]}
+
+    def visitConversionExpressionTerm(self, ctx: cqlParser.ConversionExpressionTermContext) -> dict[str, Any]:
+        """Visit `convert X to Type` and `convert X to 'unit'`."""
+        operand = self._visit_node(ctx.expression())
+        if ctx.unit() is not None:
+            unit = {
+                "type": "Literal",
+                "valueType": _elm_type("String"),
+                "value": unquoted(ctx.unit().getText()),
+            }
+            return {"type": "ConvertQuantity", "operand": [operand, unit]}
+        return {
+            "type": "Convert",
+            "operand": operand,
+            "toTypeSpecifier": self._serialize_type_specifier(ctx.typeSpecifier()),
+        }
+
+    def visitSetAggregateExpressionTerm(self, ctx: cqlParser.SetAggregateExpressionTermContext) -> dict[str, Any]:
+        """Visit `expand` and `collapse`, whose second operand is the step."""
+        operands = [self._visit_node(expression) for expression in _child_contexts(ctx.expression())]
+        precision = ctx.dateTimePrecision()
+        if precision is not None:
+            operands.append({"type": "Quantity", "value": 1, "unit": precision.getText().lower()})
+        elif len(operands) == 1:
+            operands.append({"type": "Null"})
+        return {"type": ctx.getChild(0).getText().capitalize(), "operand": operands}
 
 
 def serialize_to_elm(source: str) -> dict[str, Any]:

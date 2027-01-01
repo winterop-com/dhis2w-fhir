@@ -4205,10 +4205,20 @@ bind to a release reaches those layers as a `FhirVersionBinding` value out of
 the evaluator.
 
 The package runs the official HL7 CQL and FHIRPath R4 compliance suites as part of
-its own test run.
+its own test run, the CQL suite twice: straight, and by way of the ELM each case
+exports to. CQL and ELM are evaluated with the same operators. An export refuses CQL
+it cannot write, by name, rather than leave it out.
+
+Comparisons are three-valued: a date compared with a more precise one answers unknown
+where the two could go either way. Quantities of one kind are converted before they
+are compared or added, and quantities of different kinds are neither.
 
 FHIRPath reads one item where the specification says one: an operator, a condition or a function
 such as `upper()` given several raises a `FHIRPathError` instead of answering from the first.
+
+An element read out of a document works as the value it states: `Patient.birthDate + 1
+month` is a date, `Observation.value` adds and compares as a quantity, and `.extension`
+reads the extensions of a primitive. Evaluating never writes into the document.
 
 FHIRPath's aggregates are all four named functions beside the general `aggregate()`
 fold: `sum()`, `min()`, `max()` and `avg()`, over numbers, quantities, strings and
