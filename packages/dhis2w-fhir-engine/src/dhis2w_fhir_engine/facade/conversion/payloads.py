@@ -548,6 +548,15 @@ def _item(
             )
         )
         return
+    if any(answer.question.link_id == link_id for answer in answers):
+        refusals.append(
+            ConversionRefusal(
+                category=ConversionRefusalCategory.REPEATED_ANSWER,
+                link_id=link_id,
+                reason=f"`{link_id}` is answered by more than one item, and stores one DHIS2 data value",
+            )
+        )
+        return
     wire = answer_wire_value(question, item.answer or [], context)
     notes.extend(wire.notes)
     refusals.extend(wire.refusals)

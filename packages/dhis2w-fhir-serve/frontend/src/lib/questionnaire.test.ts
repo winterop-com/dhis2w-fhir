@@ -1320,6 +1320,9 @@ describe('rebuilding a QuestionnaireResponse', () => {
             resourceType: 'QuestionnaireResponse',
             questionnaire: questionnaire.url,
             status: 'completed',
+            extension: [
+                { url: 'http://localhost:8080/fhir/StructureDefinition/d2-form-type', valueCode: 'event' },
+            ],
             item: [{ linkId: 's46m5MS0hxu', answer: [{ valueInteger: 148 }] }],
         })
     })
@@ -1345,6 +1348,7 @@ describe('the attribute option combo a submission reports for', () => {
         const built = buildQuestionnaireResponse(spec, {}, attributeComboForm, null, { ...NO_CAPTURE_CONTEXT, attributeOptionCombo: chosen })
 
         expect(built.extension).toEqual([
+            { url: 'http://localhost:8080/fhir/StructureDefinition/d2-form-type', valueCode: 'aggregate' },
             {
                 url: 'http://localhost:8080/fhir/StructureDefinition/d2-attribute-option-combo',
                 valueCoding: chosen,
@@ -1370,11 +1374,13 @@ describe('the attribute option combo a submission reports for', () => {
         expect(built.extension).toEqual(attributeComboResponse.extension)
     })
 
-    it('writes nothing at all for a form that declares no vocabulary', () => {
+    it('writes no combo for a form that declares no vocabulary', () => {
         const questionnaire = servedForm('BfMAe6Itzgt')
         const built = buildQuestionnaireResponse(flattenQuestionnaire(questionnaire), {}, questionnaire, null, { ...NO_CAPTURE_CONTEXT, attributeOptionCombo: chosen })
 
-        expect(built.extension).toBeUndefined()
+        expect(built.extension).toEqual([
+            { url: 'http://localhost:8080/fhir/StructureDefinition/d2-form-type', valueCode: 'aggregate' },
+        ])
     })
 
     it('takes the fresh draw on a refill, and keeps the selection when the draw states none', () => {
@@ -1765,6 +1771,7 @@ describe('the enrollment a stage submission answers against', () => {
             identifier: { system: 'http://dhis2.org/fhir/id/tracked-entity', value: 'TeRealPers1' },
         })
         expect(built.extension).toEqual([
+            { url: 'http://localhost:8080/fhir/StructureDefinition/d2-form-type', valueCode: 'tracker-event' },
             {
                 url: 'http://localhost:8080/fhir/StructureDefinition/d2-tracker-enrollment',
                 valueIdentifier: { system: 'http://dhis2.org/fhir/id/tracker-enrollment', value: 'EnRealEnro1' },
@@ -2110,15 +2117,15 @@ describe('the dates and the period a submission carries', () => {
     })
 
     it('passes the whole period through untouched when the drafted identifier stands', () => {
-        expect(extensionsWithReportingPeriod(drafted, '202607')).toBe(drafted)
-        expect(extensionsWithReportingPeriod(drafted, null)).toBe(drafted)
+        expect(extensionsWithReportingPeriod(aggregateForm, drafted, '202607')).toBe(drafted)
+        expect(extensionsWithReportingPeriod(aggregateForm, drafted, null)).toBe(drafted)
         // An event response carries no period at all, so there is nothing to write into.
         const eventExtensions = eventSkeleton.extension ?? []
-        expect(extensionsWithReportingPeriod(eventExtensions, '202605')).toBe(eventExtensions)
+        expect(extensionsWithReportingPeriod(eventForm, eventExtensions, '202605')).toBe(eventExtensions)
     })
 
     it('writes an edited identifier, keeps the drafted type, and claims no date range', () => {
-        const written = extensionsWithReportingPeriod(drafted, '202605')
+        const written = extensionsWithReportingPeriod(aggregateForm, drafted, '202605')
         const period = written.find((extension) => extension.url.endsWith('/d2-period'))
 
         expect(period?.extension).toEqual([
@@ -2143,6 +2150,16 @@ describe('the dates and the period a submission carries', () => {
                 ?.find((extension) => extension.url.endsWith('/d2-period'))
                 ?.extension?.some((sub) => sub.url === 'period'),
         ).toBe(false)
+    })
+
+    it('sends the chosen period, and what kind of form it answers, when no draft arrived', () => {
+        const built = buildQuestionnaireResponse(flattenQuestionnaire(aggregateForm), {}, aggregateForm, null, {
+            ...NO_CAPTURE_CONTEXT,
+            reportingPeriodIso: '202605',
+        })
+
+        expect(reportingPeriodOf(built)).toEqual({ iso: '202605', periodType: reportingPeriodTypeOf(aggregateForm) })
+        expect(built.extension?.find((extension) => extension.url.endsWith('/d2-form-type'))?.valueCode).toBe('aggregate')
     })
 
     it('replaces either enrollment date in place, and writes neither where the draft states none', () => {

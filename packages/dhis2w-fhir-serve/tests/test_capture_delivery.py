@@ -759,6 +759,21 @@ async def test_a_refused_overwrite_is_answered_at_once_and_sends_nothing(
     assert len(_receipts_on_disk(capture_project)) == 1
 
 
+async def test_two_captures_of_one_value_at_the_same_moment_are_sent_once_where_overwrites_are_refused(
+    capture_project: FhirProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second capture is checked after the first is filed, so it finds the value already sent."""
+    project = _refusing_overwrites(capture_project)
+    with respx.mock(assert_all_called=False) as router:
+        _instance(router)
+        posted = router.post(_DATA_VALUE_SETS).mock(return_value=httpx.Response(200, json=_ACCEPTED))
+        async with _serving(_service(project, monkeypatch)) as client:
+            answers = await asyncio.gather(*(_capture(client) for _ in range(4)))
+    assert sorted(answer.status_code for answer in answers) == [201, 409, 409, 409]
+    assert _committed(posted) == 1
+    assert len(_receipts_on_disk(capture_project)) == 1
+
+
 async def test_a_refused_overwrite_holds_when_posting_as_the_caller_too(
     capture_project: FhirProject, monkeypatch: pytest.MonkeyPatch
 ) -> None:

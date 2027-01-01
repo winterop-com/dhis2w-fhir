@@ -991,6 +991,14 @@ def test_a_non_repeating_question_answered_twice_refuses() -> None:
     assert ConversionRefusalCategory.REPEATED_ANSWER in _refusal_categories(result)
 
 
+def test_a_question_answered_by_two_items_refuses() -> None:
+    """Two items under one link id are two values for one DHIS2 cell, and DHIS2 would keep whichever came last."""
+    document = _tracker_document()
+    items = list(document.item or [])
+    result = translate_response(document.model_copy(update={"item": [*items, *items]}), _context([_BIRTH_STAGE]))
+    assert ConversionRefusalCategory.REPEATED_ANSWER in _refusal_categories(result)
+
+
 def test_a_response_declaring_no_form_type_refuses() -> None:
     """The form kind decides which payload the response becomes, so there is nothing to translate without it."""
     document = _tracker_document().model_copy(update={"extension": None})

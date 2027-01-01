@@ -713,6 +713,9 @@ the nine while dropping the one would tear a single form across two postures -
 DHIS2 would end up holding a report nobody filled in. So the payload is
 refused whole.
 
+A receipt is never refused over its own values, which is what a drain that stopped
+halfway through filing it leaves behind.
+
 **The refusal is not terminal.** Nothing moves. The receipt stays in
 `.serve/responses/received/` exactly where it was, and a committing run writes
 `<id>.refusal.json` beside it naming every covered value, the receipt that sent

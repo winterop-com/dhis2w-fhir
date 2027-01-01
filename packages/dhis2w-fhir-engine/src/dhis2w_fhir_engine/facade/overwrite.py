@@ -175,12 +175,19 @@ class ForwardedCellIndex(BaseModel):
     receipts_without_values: int = 0
     """Aggregate receipts in `forwarded/` whose sidecar records no cells, so this index cannot see them."""
 
-    def already_sent(self, cells: Sequence[AggregateCell]) -> tuple[OverwrittenValue, ...]:
-        """Every cell of one payload a forwarded receipt already sent, in the order the payload names them."""
+    def already_sent(
+        self, cells: Sequence[AggregateCell], *, response_id: str | None = None
+    ) -> tuple[OverwrittenValue, ...]:
+        """Every cell of one payload another forwarded receipt already sent, in the order the payload names them.
+
+        `response_id` is the receipt the payload comes from, which never replaces itself: a drain that
+        stopped between writing the import report and moving the receipt leaves that receipt's own
+        cells in this index, with the receipt still in the queue.
+        """
         found: list[OverwrittenValue] = []
         for cell in cells:
             submission = self.covered.get(cell.key)
-            if submission is not None:
+            if submission is not None and submission.response_id != response_id:
                 found.append(
                     OverwrittenValue(
                         cell=cell,

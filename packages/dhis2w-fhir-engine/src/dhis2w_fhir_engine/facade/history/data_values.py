@@ -33,13 +33,21 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from dhis2w_client.generated.v43.oas import DataValueSet
+from dhis2w_client.generated.v43.oas import CategoryOptionCombo, DataValueSet
 
 if TYPE_CHECKING:
     from dhis2w_fhir_engine.facade.register.reader import RegisterReader
 
 #: Where a data set's values are exported from.
 DATA_VALUE_SETS_PATH = "/api/dataValueSets"
+
+#: Where the instance states which category option combo is its default one, and what it calls it.
+CATEGORY_OPTION_COMBOS_PATH = "/api/categoryOptionCombos"
+DEFAULT_CATEGORY_OPTION_COMBO_NAME = "default"
+
+#: The UID DHIS2 creates its default category option combo under. An instance old enough to predate
+#: the fixed UID holds another, which is what `fetch_default_category_option_combos` asks.
+DEFAULT_CATEGORY_OPTION_COMBO_UID = "HllvX50cXC0"
 
 
 async def fetch_data_values(
@@ -60,3 +68,15 @@ async def fetch_data_values(
         "period": list(period_isos),
     }
     return DataValueSet.model_validate(await reader.get_raw(DATA_VALUE_SETS_PATH, params=parameters))
+
+
+async def fetch_default_category_option_combos(reader: RegisterReader) -> frozenset[str]:
+    """Read which category option combo this instance files an undisaggregated value under."""
+    parameters: dict[str, Any] = {
+        "filter": f"name:eq:{DEFAULT_CATEGORY_OPTION_COMBO_NAME}",
+        "fields": "id",
+        "paging": "false",
+    }
+    answer = await reader.get_raw(CATEGORY_OPTION_COMBOS_PATH, params=parameters)
+    combos = [CategoryOptionCombo.model_validate(combo) for combo in answer.get("categoryOptionCombos") or []]
+    return frozenset(combo.id for combo in combos if combo.id)

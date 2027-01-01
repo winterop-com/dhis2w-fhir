@@ -37,7 +37,12 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
-from dhis2w_fhir_engine.facade.capture.index import CaptureIndex, CaptureIndexCache, UnreadableQuestionnaireError
+from dhis2w_fhir_engine.facade.capture.index import (
+    CaptureIndex,
+    CaptureIndexCache,
+    CaptureQuestion,
+    UnreadableQuestionnaireError,
+)
 from dhis2w_fhir_engine.facade.capture.naming import CaptureNaming, period_extension
 from dhis2w_fhir_engine.facade.capture.resolve import CodingResolverSet
 from dhis2w_fhir_engine.facade.history.answers import (
@@ -48,6 +53,7 @@ from dhis2w_fhir_engine.facade.history.answers import (
     response_status,
     served_coding,
 )
+from dhis2w_fhir_engine.facade.history.data_values import DEFAULT_CATEGORY_OPTION_COMBO_UID
 from dhis2w_fhir_engine.facade.period import parse_period
 from dhis2w_fhir_engine.facade.resources.questionnaires.schemas import FormKind
 from dhis2w_fhir_engine.facade.store import IdentifierToken, ResourceStore, SearchQuery
@@ -61,6 +67,8 @@ from dhis2w_fhir_engine.r4.resources import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from dhis2w_fhir_engine.facade.grouping import ReportedForm
     from dhis2w_fhir_engine.facade.period.schemas import PeriodValue
 
@@ -99,6 +107,9 @@ class AggregateProjection(BaseModel):
     indexes: CaptureIndexCache
     timezone: str | None = None
     """The IANA zone the instance's zone-less timestamps are wall-clock readings in (DHIS2_ISSUES.md 62)."""
+
+    default_category_option_combos: frozenset[str] = frozenset({DEFAULT_CATEGORY_OPTION_COMBO_UID})
+    """The combos an undisaggregated value is filed under, which are the ones a plain question answers."""
 
     _resolvers: CodingResolverSet = PrivateAttr()
     _indexes_by_data_set: dict[str, CaptureIndex | None] = PrivateAttr(default_factory=dict)
@@ -190,25 +201,48 @@ class AggregateProjection(BaseModel):
         and the disaggregation group its question was asked in.
 
         A question the form asks with no disaggregation is keyed by its data element alone, while DHIS2
-        exports its value under the default category option combo's UID. A value whose exact cell the
-        form does not ask therefore answers the data element's plain question when the form asks one:
-        a disaggregated data element has no plain question, so no cell can land on the wrong question.
+        exports its value under the default category option combo's UID. A value under that combo
+        therefore answers the data element's plain question. A value under any other combo does not:
+        it is one cell of a disaggregation the data element used to have, and not its total.
         """
-        questions_by_cell = {
-            (question.data_element_uid, question.category_option_combo_uid): question
-            for question in index.questions.values()
-        }
+        questions_by_cell = _questions_by_cell(index)
         answers: dict[str, list[QuestionnaireResponseAnswer]] = {}
         for value in form.values:
-            question = questions_by_cell.get(
-                (value.data_element_uid, value.category_option_combo_uid)
-            ) or questions_by_cell.get((value.data_element_uid, None))
+            question = questions_by_cell.get((value.data_element_uid, value.category_option_combo_uid))
+            if question is None and value.category_option_combo_uid in self.default_category_option_combos:
+                question = questions_by_cell.get((value.data_element_uid, None))
             if question is None:
                 continue
             answers[question.link_id] = question_answers(
                 question, value.value, resolvers=self._resolvers, timezone=self.timezone
             )
         return answered_items(item_children(index), answers, None)
+
+
+def _questions_by_cell(index: CaptureIndex) -> dict[tuple[str, str | None], CaptureQuestion]:
+    """Every question of one form, keyed by the data element and the category option combo it asks."""
+    return {
+        (question.data_element_uid, question.category_option_combo_uid): question
+        for question in index.questions.values()
+    }
+
+
+def unplaced_category_option_combos(index: CaptureIndex, forms: Sequence[ReportedForm]) -> frozenset[str]:
+    """The combos, other than DHIS2's fixed default, that values of plain questions are filed under.
+
+    Each is either this instance's own default combo or a cell the form does not ask, and only the
+    instance can say which. An empty answer, which is the ordinary one, means there is nothing to ask.
+    """
+    questions = _questions_by_cell(index)
+    return frozenset(
+        value.category_option_combo_uid
+        for form in forms
+        for value in form.values
+        if value.category_option_combo_uid is not None
+        and value.category_option_combo_uid != DEFAULT_CATEGORY_OPTION_COMBO_UID
+        and (value.data_element_uid, value.category_option_combo_uid) not in questions
+        and (value.data_element_uid, None) in questions
+    )
 
 
 def response_id(form: ReportedForm) -> str:

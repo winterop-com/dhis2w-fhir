@@ -924,6 +924,12 @@ $ curl -s 'localhost:8391/facade/data-sets/BfMAe6Itzgt/responses?orgUnit=ImspTQP
 all - and `fullUrl` is where that one document is served. The id carries all three keys, so
 `GET /facade/data-sets/{uid}/responses/{responseId}` needs no parameters at all.
 
+**A value answers the question its cell is asked as.** DHIS2 files an
+undisaggregated value under its default category option combo, and that value
+answers the data element's plain question. A value under a combo the form does not
+ask, which a data element keeps after its disaggregation is removed, is not in the
+document.
+
 **A data set on a non-default category combination answers one document per
 combo.** The combo is the third reporting key, so one organisation unit and one
 period can report several forms at once, each carrying the coding this guide

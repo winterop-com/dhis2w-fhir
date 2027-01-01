@@ -16,18 +16,21 @@ from __future__ import annotations
 
 import datetime
 import random
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
+from dhis2w_fhir_engine.facade.api.routes import generate as generate_module
 from dhis2w_fhir_engine.facade.config import FhirProject
 from dhis2w_fhir_engine.facade.names import GENERATE_SEED_IDENTIFIER_SEGMENT
 from dhis2w_fhir_engine.facade.period import parse_period
 from dhis2w_fhir_engine.facade.response_spool import ResponseLifecycle, ResponseSpool, StoredResponseEnvelope
 from dhis2w_fhir_engine.facade.settings import ServeSettings
-from dhis2w_fhir_engine.facade.synthesize import DEFAULT_PERIOD_TYPE, MAXIMUM_SEED, TrackerPair
+from dhis2w_fhir_engine.facade.synthesize import DEFAULT_PERIOD_TYPE, MAXIMUM_SEED, TrackerPair, generate_response
+from dhis2w_fhir_engine.r4.resources import QuestionnaireResponse
 from dhis2w_fhir_serve.app import create_app
 from fixture_project import (
     COLLECTS_INCIDENT_DATE_EXTENSION,
@@ -1160,6 +1163,23 @@ async def test_a_stage_response_mints_a_pair_when_no_registration_of_its_program
     assert minted != _tracker_pair(registration.json())
     assert len(minted.tracked_entity_uid) == UID_LENGTH
     assert len(minted.enrollment_uid) == UID_LENGTH
+
+
+async def test_a_draw_is_made_off_the_event_loop(
+    capture_client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stage form reads the whole spool, which must not hold up every other request."""
+    drawn_on: list[int] = []
+    draw = generate_response
+
+    def _noting(*arguments: Any, **named: Any) -> QuestionnaireResponse:
+        drawn_on.append(threading.get_ident())
+        return draw(*arguments, **named)
+
+    monkeypatch.setattr(generate_module, "generate_response", _noting)
+
+    assert (await _generate(capture_client, STAGE_ID, seed=5)).status_code == 200
+    assert drawn_on and threading.get_ident() not in drawn_on
 
 
 async def test_an_answered_pair_wins_over_the_pair_the_seed_would_mint(

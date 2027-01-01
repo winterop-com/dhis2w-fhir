@@ -1090,7 +1090,7 @@ async def _post_translations(
     for posted, (entry, result) in enumerate(translated, start=1):
         envelope = result.payload_of(DataValueSet)
         cells = aggregate_cells(envelope) if envelope is not None else ()
-        already_sent = overwrite_index.already_sent(cells)
+        already_sent = overwrite_index.already_sent(cells, response_id=entry.response_id)
         if already_sent and overwrites is OverwritePosture.REFUSE:
             overwritten[entry.response_id] = already_sent
             refused.add(entry.response_id)

@@ -10,12 +10,14 @@ import time
 from pathlib import Path
 
 import pytest
+from dhis2w_fhir_engine.facade import response_spool as response_spool_module
 from dhis2w_fhir_engine.facade.forward_records import ForwardImportIssue, ForwardImportOutcome, WithdrawalRecord
 from dhis2w_fhir_engine.facade.response_spool import (
     IMPORT_REPORT_SUFFIX,
     ORPHAN_TEMPORARY_FILE_AGE_SECONDS,
     ResponseLifecycle,
     ResponseSpool,
+    StoredReceipt,
     StoredResponseEnvelope,
     UnreadableReceiptError,
     current_instant,
@@ -345,6 +347,58 @@ def test_an_unreadable_report_does_not_fail_the_listing(tmp_path: Path) -> None:
 
     assert spool.import_report("refused", ResponseLifecycle.REJECTED) is None
     assert [receipt.response_id for receipt in spool.search().receipts] == ["refused"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (ResponseLifecycle.RECEIVED, ResponseLifecycle.FORWARDED),
+        (ResponseLifecycle.FORWARDED, ResponseLifecycle.RECEIVED),
+    ],
+)
+def test_a_receipt_moved_while_it_is_being_read_is_listed_once_where_it_now_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: ResponseLifecycle, after: ResponseLifecycle
+) -> None:
+    """A drain renames receipts under a running server, in either direction, and a listing is not an error for it."""
+    spool = ResponseSpool.at(tmp_path)
+    spool.save(make_envelope("aaa"))
+    spool.save(make_envelope("bbb"))
+    source = drain(spool, "aaa", before) if before is not ResponseLifecycle.RECEIVED else None
+    path = source or spool.directory_for(before) / "aaa.json"
+    read = response_spool_module._read_receipt
+
+    def _moving(receipt: Path, lifecycle: ResponseLifecycle) -> StoredReceipt:
+        if receipt == path and path.exists():
+            spool.directory_for(after).mkdir(parents=True, exist_ok=True)
+            path.rename(spool.directory_for(after) / path.name)
+        return read(receipt, lifecycle)
+
+    monkeypatch.setattr(response_spool_module, "_read_receipt", _moving)
+
+    listed = {receipt.response_id: receipt.lifecycle for receipt in spool.receipts()}
+
+    assert listed == {"aaa": after, "bbb": ResponseLifecycle.RECEIVED}
+    assert len(spool.receipts()) == 2
+
+
+def test_one_receipt_moved_while_it_is_being_read_is_still_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A receipt put back in the queue during the read answers from the queue."""
+    spool = ResponseSpool.at(tmp_path)
+    spool.save(make_envelope("aaa"))
+    path = drain(spool, "aaa", ResponseLifecycle.FORWARDED)
+    read = response_spool_module._read_receipt
+
+    def _moving(receipt: Path, lifecycle: ResponseLifecycle) -> StoredReceipt:
+        if receipt == path and path.exists():
+            path.rename(spool.directory_for(ResponseLifecycle.RECEIVED) / path.name)
+        return read(receipt, lifecycle)
+
+    monkeypatch.setattr(response_spool_module, "_read_receipt", _moving)
+
+    found = spool.get("aaa")
+    assert found is not None and found.lifecycle is ResponseLifecycle.RECEIVED
 
 
 def test_unparseable_json_is_quarantined_and_named(tmp_path: Path) -> None:
