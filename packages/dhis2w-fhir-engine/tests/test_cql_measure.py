@@ -41,13 +41,13 @@ from dhis2w_fhir_engine.r4.resources import DATA_ABSENT_REASON_EXTENSION_URL, Pe
 
 
 def create_patient(patient_id: str, age: int, gender: str = "male") -> dict:
-    """Create a test patient with given age."""
+    """Create a test patient of the given age, whatever day of the year the tests run on."""
     birth_year = datetime.now().year - age
     return {
         "resourceType": "Patient",
         "id": patient_id,
         "gender": gender,
-        "birthDate": f"{birth_year}-06-15",
+        "birthDate": f"{birth_year}-01-01",
     }
 
 
