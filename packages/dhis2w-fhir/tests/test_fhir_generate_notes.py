@@ -92,9 +92,10 @@ _EMISSION_INVENTORY: dict[str, dict[GenerateNoteCategory, int]] = {
         GenerateNoteCategory.COMPILE_REMOVED: 1,
         GenerateNoteCategory.EMPTY_SELECTION: 4,
         GenerateNoteCategory.INSTANCE_DATA_GAP: 1,
+        GenerateNoteCategory.PERSONAL_DATA: 1,
         GenerateNoteCategory.REGISTRY_DEPENDENCY: 2,
         GenerateNoteCategory.SCAFFOLD_DRIFT: 1,
-        GenerateNoteCategory.SELECTION_GAP: 5,
+        GenerateNoteCategory.SELECTION_GAP: 6,
     },
 }
 
@@ -112,6 +113,7 @@ _ECHO_VERDICTS: dict[GenerateNoteCategory, bool] = {
     GenerateNoteCategory.SKIPPED_QUESTION: False,
     GenerateNoteCategory.ANSWER_FALLBACK: False,
     GenerateNoteCategory.INSTANCE_DATA_GAP: False,
+    GenerateNoteCategory.PERSONAL_DATA: False,
     GenerateNoteCategory.BUILD_COST: False,
     GenerateNoteCategory.COMPILE_REMOVED: False,
     GenerateNoteCategory.SCAFFOLD_DRIFT: False,

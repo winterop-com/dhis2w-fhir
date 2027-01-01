@@ -18,8 +18,8 @@
 id = "{{ ig_id }}"
 canonical = "{{ canonical }}"       # the guide's permanent web address -> 301-identity#canonical
 name = "{{ name }}"
-title = "{{ title }}"
-publisher = "{{ publisher }}"
+title = {{ title | toml_string }}
+publisher = {{ publisher | toml_string }}
 # "draft" while building; "active" for production. -> 301-identity#status
 status = "{{ status }}"
 # What the project is: a "guide" of forms, or a "package" published for guides to depend on. -> 201-registry-package
@@ -129,7 +129,7 @@ tracked_entity_type = "TET"         # the person-only registration form -> 301-g
 [generate.examples]
 # Example filled-in responses per form: 0 turns them off, 10 is the ceiling. -> 301-what-goes-in#per_target
 per_target = 1
-# "synthetic" invents the values; "instance" copies real ones - demo servers only. -> 301-what-goes-in#examples-source
+# "synthetic" invents the values; "instance" copies real ones, people included - demo servers only. -> 301-what-goes-in#examples-source
 source = "synthetic"
 
 [generate.organisation_units]

@@ -29,6 +29,7 @@ from dhis2w_fhir.scaffold import (
     PYPROJECT_RELATIVE_PATH,
     SUSHI_CONFIG_RELATIVE_PATH,
 )
+from dhis2w_fhir.scaffold.scalars import read_yaml_scalar
 
 __all__ = [
     "SushiConfigIdentityDisagreement",
@@ -222,7 +223,7 @@ def _substitute_once(text: str, pattern: str, replacement: str) -> str:
 def _published_value(published: str, owned_line: _OwnedScalarLine) -> str | None:
     """The value sushi-config carries on one owned line, or None when the file holds no such line."""
     match = re.search(owned_line.pattern, published)
-    return match.group("value").strip() if match else None
+    return read_yaml_scalar(match.group("value")) if match else None
 
 
 def _read_sushi_config(project: FhirProject) -> str | None:

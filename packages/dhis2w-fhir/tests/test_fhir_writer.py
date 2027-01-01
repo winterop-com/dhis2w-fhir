@@ -274,3 +274,24 @@ def test_json_sync_creates_nested_parent_directories(tmp_path: Path) -> None:
     report = sync_json_artifacts(tmp_path, "registry", [_json("registry/organizations/Organization-abc123.json")])
     assert report.written == ["registry/organizations/Organization-abc123.json"]
     assert (tmp_path / "registry" / "organizations" / "Organization-abc123.json").is_file()
+
+
+def test_json_sync_sweeps_one_family_by_the_identifier_it_states(tmp_path: Path) -> None:
+    """A prefix every family's names begin with still leaves the other families' files, and unreadable ones, alone."""
+    directory = tmp_path / "concept-maps"
+    directory.mkdir()
+    for name, collection in (("d2-Os1aaaaaaaa", "option-set"), ("d2-cat-Ca1aaaaaaaa", "category")):
+        (directory / f"ConceptMap-{name}-cm.json").write_text(
+            f'{{"identifier": {{"system": "http://dhis2.org/fhir/id/{collection}", "value": "x"}}}}', encoding="utf-8"
+        )
+    (directory / "ConceptMap-d2-broken-cm.json").write_text("{", encoding="utf-8")
+
+    report = sync_json_artifacts(
+        tmp_path, "concept-maps", [], owned_prefix="ConceptMap-d2-", owned_identifier="option-set"
+    )
+
+    assert report.deleted == ["ConceptMap-d2-Os1aaaaaaaa-cm.json"]
+    assert sorted(path.name for path in directory.iterdir()) == [
+        "ConceptMap-d2-broken-cm.json",
+        "ConceptMap-d2-cat-Ca1aaaaaaaa-cm.json",
+    ]

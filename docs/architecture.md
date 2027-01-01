@@ -395,7 +395,9 @@ which is why `registry/`, `terminology/`, `categories/`,
 `attribute-option-combos/`, and `assignments/` each own one outright. The
 exception is `concept-maps/`, where three targets co-own one directory behind a
 single publisher glob: `sync_json_artifacts` takes an `owned_prefix`, so each
-sweeps only its own id stem (`ConceptMap-d2-os-`, `-d2-cat-`, `-d2-aoc-`).
+sweeps only its own id stem (`ConceptMap-d2-os-`, `-d2-cat-`, `-d2-aoc-`), and of
+  those only the maps whose `identifier` names its own DHIS2 collection, which is
+  what keeps the families apart when a naming token is empty.
 
 A definition SUSHI compiles from FSH and a predefined resource of the same
 identity are a duplicate and SUSHI rejects the pair, so a target that emits JSON

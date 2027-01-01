@@ -377,12 +377,18 @@ async def test_a_full_run_refuses_a_hostile_name_before_it_writes_anything(
     mock_system_info("v42")
     await _scaffold_project(tmp_path)
     _mock_empty_metadata()
+    _mock("optionSets", {**_option_set(), "options": [{"id": "Op1aaaaaaaa", "code": "A", "name": "A", "sortOrder": 1}]})
+    _mock("categories", _category())
     _mock("dataSets", _data_set(name=_ABORTING_NAME))
+    compiled = tmp_path / "ig" / "fsh-generated" / "resources" / "Questionnaire-Ds1aaaaaaaa.json"
+    compiled.parent.mkdir(parents=True)
+    compiled.write_text("{}", encoding="utf-8")
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
 
     with pytest.raises(service.BuildAbortingNameError):
         await service.generate_full(resolve_profile("probe"), load_project(tmp_path))
 
-    assert not list((tmp_path / "ig" / "input" / "resources").rglob("*.json"))
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
 
 
 #: One tiny instance holding exactly one object of every kind a selection can put on the build path.
@@ -873,3 +879,32 @@ async def test_every_target_that_writes_a_form_name_refuses_the_same_name(
         await generate(resolve_profile("probe"), load_project(tmp_path))
 
     assert "DePar000001" in str(raised.value)
+
+
+@respx.mock
+@pytest.mark.parametrize("token", ["option_set", "category"])
+async def test_a_dropped_naming_token_leaves_every_family_its_own_concept_maps(
+    probe_profile: None,  # noqa: ARG001
+    mock_system_info: Callable[..., None],
+    tmp_path: Path,
+    token: str,
+) -> None:
+    """An empty token leaves a prefix every family's map names begin with, and each family still sweeps its own."""
+    mock_system_info("v42")
+    await _parity_project(tmp_path, posture="substitute")
+    config_path = tmp_path / "fhir.toml"
+    config_path.write_text(
+        f'{config_path.read_text(encoding="utf-8")}\n[generate.naming]\n{token} = ""\n', encoding="utf-8"
+    )
+    _mock_parity_instance(_parity_instance())
+    await service.generate_full(resolve_profile("probe"), load_project(tmp_path))
+    directory = tmp_path / "ig" / "input" / "resources" / "concept-maps"
+    written = sorted(path.name for path in directory.glob("*.json"))
+
+    option_sets = await service.generate_option_sets(resolve_profile("probe"), load_project(tmp_path))
+    categories = await service.generate_categories(resolve_profile("probe"), load_project(tmp_path))
+
+    assert len(written) >= 2
+    assert option_sets.deleted_files == []
+    assert categories.deleted_files == []
+    assert sorted(path.name for path in directory.glob("*.json")) == written

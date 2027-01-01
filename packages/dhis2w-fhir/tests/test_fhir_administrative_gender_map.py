@@ -101,7 +101,7 @@ def test_the_artifact_lands_in_the_concept_map_directory_under_its_own_prefix() 
 
     assert [artifact.relative_path for artifact in artifacts] == ["concept-maps/ConceptMap-d2-sex-cm.json"]
     assert artifacts[0].relative_path.startswith(f"concept-maps/{administrative_gender_map_file_prefix(_CONFIG)}")
-    assert administrative_gender_map_file_prefix(_CONFIG) == "ConceptMap-d2-sex"
+    assert administrative_gender_map_file_prefix(_CONFIG) == "ConceptMap-d2-sex-cm."
 
 
 def test_the_naming_tokens_rename_the_map_the_way_they_rename_every_other_artifact() -> None:

@@ -16,7 +16,7 @@ from dhis2w_fhir.scaffold import (
     SUSHI_CONFIG_RELATIVE_PATH,
     build_scaffold_files,
 )
-from dhis2w_fhir.scaffold.identity import adopt_scaffold_owned_lines
+from dhis2w_fhir.scaffold.identity import adopt_scaffold_owned_lines, sushi_config_identity_disagreements
 from dhis2w_fhir.scaffold.refresh import preserves_every_line, read_project_scaffold_state, refresh_project
 from dhis2w_fhir.scaffold.schemas import DEFAULT_SUSHI_TIMEOUT_SECONDS, InitOptions, normalize_project_name
 from dhis2w_fhir_engine.facade.config import (
@@ -24,6 +24,7 @@ from dhis2w_fhir_engine.facade.config import (
     FhirProjectConfig,
     HostileNamePosture,
     NoFhirProjectError,
+    load_project,
 )
 from makefile_harness import run_make, stub_docker
 
@@ -1504,3 +1505,46 @@ def test_adopt_scaffold_owned_lines_leaves_a_file_the_scaffold_owns_no_line_of(t
     rendered = _by_path()["Makefile"]
 
     assert adopt_scaffold_owned_lines("Makefile", "mine\n", rendered) == "mine\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "HMIS: Malaria guide",
+        'The "National" guide',
+        "MoH #1 Unit",
+        "MoH \\ DHIS",
+        "Mother & child",
+        "- dash first",
+        "2026",
+        "yes",
+        "Ministère de la Santé",
+        "Trailing colon:",
+        "{{ braces }}",
+        "Ward's registry, part 2 (draft)",
+    ],
+)
+def test_a_title_and_publisher_are_read_back_as_they_were_given(tmp_path: Path, text: str) -> None:
+    """Every file stating the guide's identity parses, whatever punctuation the identity carries."""
+    options = _OPTIONS.model_copy(update={"title": text, "publisher": text})
+    files = {scaffold_file.relative_path: scaffold_file.content for scaffold_file in build_scaffold_files(options)}
+
+    sushi_config = yaml.safe_load(files["ig/sushi-config.yaml"])
+    assert sushi_config["title"] == text
+    assert sushi_config["publisher"]["name"] == text
+    assert sushi_config["description"] == f"{text}, generated from DHIS2 metadata by d2w fhir."
+    for relative_path in ("fhir.toml", "fhir.example.toml"):
+        identity = tomllib.loads(files[relative_path])["ig"]
+        assert (identity["title"], identity["publisher"]) == (text, text)
+
+    for relative_path, content in files.items():
+        (tmp_path / relative_path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative_path).write_text(content, encoding="utf-8")
+    assert sushi_config_identity_disagreements(load_project(tmp_path)) == []
+
+
+def test_an_ordinary_title_is_written_plain() -> None:
+    """A title YAML reads as written carries no quotes, so the file stays the one a person would write."""
+    files = {scaffold_file.relative_path: scaffold_file.content for scaffold_file in build_scaffold_files(_OPTIONS)}
+
+    assert f"\ntitle: {_OPTIONS.title}\n" in files["ig/sushi-config.yaml"]

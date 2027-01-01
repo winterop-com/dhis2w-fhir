@@ -32,7 +32,13 @@ from dhis2w_fhir_engine.facade.i18n import (
     TranslationIn,
     stored_property_translations,
 )
-from dhis2w_fhir_engine.facade.names import StemResolution, code_or_uid, flatten_whitespace, markdown_text
+from dhis2w_fhir_engine.facade.names import (
+    StemResolution,
+    code_or_uid,
+    flatten_whitespace,
+    markdown_span,
+    markdown_text,
+)
 from dhis2w_fhir_engine.facade.period.parser import parse_period
 from dhis2w_fhir_engine.facade.period.recent import recent_periods
 from dhis2w_fhir_engine.facade.period.schemas import PERIOD_TYPE_DEFINITIONS
@@ -58,6 +64,7 @@ from dhis2w_fhir_engine.facade.resources.organisation_units.naming import (
     OrganisationUnitNaming,
     location_profile_reference,
 )
+from dhis2w_fhir_engine.facade.resources.questionnaires.forms import is_disaggregated
 from dhis2w_fhir_engine.facade.resources.questionnaires.schemas import (
     FORM_KIND_PROFILES,
     ITEM_TYPES_BY_VALUE_TYPE,
@@ -325,7 +332,7 @@ def _form_row(source: QuestionnaireSourceIn, stem: str, config: GenerateConfig) 
         uid=source.uid,
         stem=stem,
         kind=source.kind,
-        name=markdown_text(source.name),
+        name=markdown_span(source.name),
         cell_name=markdown_text(source.name, table_cell=True),
         code=markdown_text(code_or_uid(source.code, source.uid), table_cell=True),
         description=markdown_text(source.description or ""),
@@ -475,7 +482,7 @@ def _registry_page(
     root = min(organisation_units, key=lambda item: (item.level, item.path, item.uid), default=None)
     view = RegistryView(
         unit_count=len(organisation_units),
-        root_name=markdown_text(root.name) if root is not None else "",
+        root_name=markdown_span(root.name) if root is not None else "",
         root_uid=root.uid if root is not None else "",
         position_count=sum(1 for item in organisation_units if item.latitude is not None),
         boundary_count=sum(1 for item in organisation_units if item.boundary_geojson is not None),
@@ -555,7 +562,7 @@ def _support_code_systems(pages: PagesIn, config: GenerateConfig) -> list[Suppor
                 description="Every DHIS2 tracked entity attribute the generated registration forms ask for.",
             )
         )
-    if any(_is_disaggregated(item) for item in items):
+    if any(is_disaggregated(item, source.kind) for source in pages.forms for item in _source_items(source)):
         rows.append(
             SupportCodeSystemRow(
                 label="Category option combos",
@@ -581,11 +588,6 @@ def _support_code_systems(pages: PagesIn, config: GenerateConfig) -> list[Suppor
         )
     )
     return rows
-
-
-def _is_disaggregated(item: QuestionnaireItemIn) -> bool:
-    """Check whether a data element carries a real (non-default) category combo."""
-    return item.category_combo is not None and not item.category_combo.is_default
 
 
 def _identifiers_page(config: GenerateConfig) -> FshArtifact:
@@ -738,7 +740,7 @@ class _CaptureUnitResolver(BaseModel):
         return _WorkedCaptureUnit(
             uid=uid,
             reference=self.stems.reference_for("Location", uid),
-            name=markdown_text(name) if name else "",
+            name=markdown_span(name) if name else "",
         )
 
 
@@ -824,7 +826,7 @@ class _CaptureComboResolver(BaseModel):
         return _WorkedCaptureCombo(
             example=CaptureAttributeOptionComboExample(
                 uid=option_combo.uid,
-                display=markdown_text(option_combo.name),
+                display=markdown_span(option_combo.name),
                 concept_code=concept_code,
                 code_system_url=f"{self.canonical}/CodeSystem/{identity.code_system_id}",
                 value_set_id=identity.value_set_id,
@@ -893,7 +895,7 @@ def _capture_form_example(
     attribute_option_combo = combos.worked(source, worked.uid, period)
     return CaptureFormExample(
         uid=source.uid,
-        name=markdown_text(source_display_name(source)),
+        name=markdown_span(source_display_name(source)),
         questionnaire_url=f"{canonical}/Questionnaire/{stem_plan.targets.stem_for(source.uid)}",
         form_type_code=source.kind,
         subject_type=form_subject_type(source, config.tracked_entity_types),
@@ -937,7 +939,7 @@ def _capture_links(source: QuestionnaireSourceIn) -> list[CaptureLinkRow]:
     """The first few worked `linkId`s of one form, both grammars represented where the form has both."""
     rows: list[CaptureLinkRow] = []
     for item in _source_items(source):
-        if _is_disaggregated(item) and item.category_combo is not None:
+        if is_disaggregated(item, source.kind) and item.category_combo is not None:
             rows.extend(
                 CaptureLinkRow(
                     link_id=f"{item.uid}.{option_combo.uid}",
@@ -1026,7 +1028,7 @@ def _code_system_intros(pages: PagesIn, config: GenerateConfig) -> list[FshArtif
                 intro=CodeSystemIntroView(
                     code_system_id=identity.code_system_id,
                     uid=identity.uid,
-                    name=markdown_text(identity.name),
+                    name=markdown_span(identity.name),
                     description=markdown_text(description),
                     translations=translations,
                 ),
@@ -1054,7 +1056,7 @@ def _organization_intros(
                 intro=OrganizationIntroView(
                     uid=organisation_unit.uid,
                     stem=organisation_unit_stems.stem_for(organisation_unit.uid),
-                    name=markdown_text(organisation_unit.name),
+                    name=markdown_span(organisation_unit.name),
                     level=organisation_unit.level,
                     description=markdown_text(description),
                     translations=translations,

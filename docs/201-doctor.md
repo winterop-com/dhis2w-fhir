@@ -206,7 +206,7 @@ a stage - and nothing in the published guide knows.
 
 The drift phase is that comparison. It reads the artifacts on disk - the
 same trees `d2w fhir serve` and `d2w fhir check-artifacts` read - and asks
-the instance for everything they claim, in five classes:
+the instance for everything they claim, in six classes:
 
 | Class | Published side | Instance side |
 | --- | --- | --- |
@@ -215,6 +215,7 @@ the instance for everything they claim, in five classes:
 | Tracked entity attributes | the questions of a registration form | the program's or the type's attributes |
 | Data elements | the questions of a data set, event, or stage form | that object's data elements |
 | Program stages | the stage forms a tracker program publishes | that program's stages |
+| Forms | the title of every published form | the name of the data set, program, stage, or type behind it |
 
 Each class reports in both directions and on renames alike: something the
 instance gained, something it lost, and something whose name changed under a
@@ -361,7 +362,7 @@ it re-reads a seeded sample rather than the instance.
 
 | Flag | What it does |
 | --- | --- |
-| `--workspace <dir>` | Run in a named directory and keep it. The report is written into it. |
+| `--workspace <dir>` | Run in a named directory and keep it. The report is written into it. The directory is new, empty, or the workspace of an earlier doctor run; any other is refused, because doctor deletes what its throwaway project does not produce. |
 | `--keep` | Keep the temporary workspace instead of removing it. |
 | `--all-targets` | Scaffold empty selection tables: every data set, every program, every level. |
 | `--live` | Run the oracle phase. |

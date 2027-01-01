@@ -1103,7 +1103,10 @@ registration form become `Questionnaire` instances.
   the same link ids. One file per example under `examples/`, sized and sourced
   by `[generate.examples]` `per_target` / `source`.
 - **`source = "synthetic"`** (the default) generates values locally from a
-  SHA-256 seed - stable across machines and runs, every option combo filled.
+  SHA-256 seed - stable across machines and runs, every option combo filled. An
+  event or a registration is dated from a fixed day, and a data set reports the
+  newest period completed by the first of the month, so a regenerate moves an
+  example once a month at most.
 - **An example is captured at an organisation unit its own form is assigned
   to, under an attribute option combo that organisation unit admits and that is
   open for the period the example reports for.** DHIS2 scopes a data set and a
@@ -1156,7 +1159,11 @@ registration form become `Questionnaire` instances.
   QuestionnaireResponse and is tallied in one aggregate note rather than
   dropped. Aggregate data walks back through the six newest completed periods
   of the data set's period type via the `recent_periods` inverse of the ISO
-  parser, grouping data values by `(orgUnit, period, attributeOptionCombo)`.
+  parser, grouping data values by `(orgUnit, period, attributeOptionCombo)`, and
+  each group is an example with an id of its own. A record of an organisation
+  unit the guide publishes no `Location` for is passed over, and one note names
+  those units. A registration form's examples are **real people**, attribute
+  values and identifiers included, which a `personal-data` note says on every run.
 - **Answers are typed from the DHIS2 `valueType`**, with option codes resolved
   to codings carrying the very concept code the terminology target assigned
   that option, so a coding never names a concept the CodeSystem lacks. An
@@ -1448,7 +1455,7 @@ DHIS2 translations are carried through across the whole surface, filtered by
 - **Every note a generate target raises is a `GenerateNote`** carrying its
   kind - `selection-mismatch`, `selection-closure`, `empty-selection`,
   `selection-gap`, `refused-form`, `form-structure`, `skipped-question`,
-  `answer-fallback`, `instance-data-gap`, `build-cost`, `compile-removed`,
+  `answer-fallback`, `instance-data-gap`, `personal-data`, `build-cost`, `compile-removed`,
   `scaffold-drift`, `registry-dependency`, `code-fallback`, `code-collision`,
   `stem-fallback` - beside
   its text and an `echoes_validate` verdict derived from it.
@@ -3921,7 +3928,7 @@ typed phases.
   from a directory a `fhir.toml` sits in or above, it reads that guide's
   published artifacts off disk - the trees the served store and
   `check-artifacts` read - and names every organisation unit, option, tracked
-  entity attribute, data element, and program stage the instance now holds
+  entity attribute, data element, program stage, and renamed form the instance now holds
   inside that project's own selection scope that the guide does not, in both
   directions and on renames alike. The worked examples the guide compiled
   beside its profiles are counted and graded nowhere - which instances those

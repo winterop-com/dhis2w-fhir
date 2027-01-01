@@ -93,7 +93,7 @@ def administrative_gender_map_file_prefix(config: GenerateConfig) -> str:
     `concept-maps/` holds four families, so none of them owns the directory outright: each
     sweeps the file names its own naming tokens produce and leaves the others alone.
     """
-    return f"ConceptMap-{join_id_tokens(config.naming.prefix, _MAP_TOKEN)}"
+    return f"ConceptMap-{join_id_tokens(config.naming.prefix, _MAP_TOKEN, 'cm')}."
 
 
 def build_administrative_gender_concept_map(

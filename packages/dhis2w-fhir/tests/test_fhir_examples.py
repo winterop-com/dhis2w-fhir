@@ -25,6 +25,7 @@ from dhis2w_fhir import InitOptions, build_example_artifacts, build_synthetic_re
 from dhis2w_fhir.resources.examples.builders import EXAMPLES_DIRECTORY
 from dhis2w_fhir.resources.examples.enablement import ExampleGate, asked_question_uids
 from dhis2w_fhir_engine.facade.config import GenerateConfig, NamingConfig, load_project
+from dhis2w_fhir_engine.facade.notes import GenerateNoteCategory
 from dhis2w_fhir_engine.facade.period.parser import parse_period
 from dhis2w_fhir_engine.facade.resources.examples.schemas import ExampleAnswerIn, ExampleResponseIn, ExampleSelection
 from dhis2w_fhir_engine.facade.resources.examples.synthetic import response_status_code, synthetic_uid
@@ -365,6 +366,10 @@ _OPTION_SETS_PAYLOAD = {
 }
 
 _ROOT_PAYLOAD = {"organisationUnits": [{"id": _ROOT_ORG_UNIT}]}
+
+#: The unit every instance-sourced record of these tests was captured at, published beside the root.
+_REPORTING_ORG_UNIT = "Ou1aaaaaaaa"
+_REPORTING_PAYLOAD = {"organisationUnits": [{"id": _ROOT_ORG_UNIT}, {"id": _REPORTING_ORG_UNIT}]}
 
 _EMPTY_DATA_VALUE_SET = {"dataSet": "BfMAe6Itzgt", "dataValues": []}
 
@@ -1020,6 +1025,11 @@ def _mock_metadata() -> None:
     respx.get(f"{_HOST}/api/organisationUnits").mock(return_value=httpx.Response(200, json=_ROOT_PAYLOAD))
 
 
+def _mock_reporting_unit() -> None:
+    """Answer the organisation-unit endpoint with the root and the unit the instance's records were captured at."""
+    respx.get(f"{_HOST}/api/organisationUnits").mock(return_value=httpx.Response(200, json=_REPORTING_PAYLOAD))
+
+
 def _mock_metadata_apart_from_the_organisation_units() -> None:
     """The same metadata mocks, leaving the organisation-unit endpoint for the caller to answer."""
     respx.get(f"{_HOST}/api/dataSets").mock(return_value=httpx.Response(200, json=_DATA_SETS_PAYLOAD))
@@ -1099,6 +1109,7 @@ async def test_instance_mode_walks_back_to_the_newest_period_holding_data(
     mock_system_info("v42")
     await _scaffold_project(tmp_path, examples='per_target = 1\nsource = "instance"')
     _mock_metadata()
+    _mock_reporting_unit()
     attempts: list[str] = []
 
     def _data_value_sets(request: httpx.Request) -> httpx.Response:
@@ -1147,6 +1158,7 @@ async def test_instance_mode_reads_an_envelope_that_states_the_keys_once(
     mock_system_info("v42")
     await _scaffold_project(tmp_path, examples='per_target = 1\nsource = "instance"')
     _mock_metadata()
+    _mock_reporting_unit()
     bare = {
         "dataSet": "BfMAe6Itzgt",
         "period": "202606",
@@ -1180,6 +1192,7 @@ async def test_instance_mode_reads_events_under_either_envelope_key(
     mock_system_info("v42")
     await _scaffold_project(tmp_path, examples='per_target = 2\nsource = "instance"')
     _mock_metadata()
+    _mock_reporting_unit()
     respx.get(f"{_HOST}/api/dataValueSets").mock(return_value=httpx.Response(200, json=_EMPTY_DATA_VALUE_SET))
     events = respx.get(f"{_HOST}/api/tracker/events").mock(
         return_value=httpx.Response(200, json={envelope: _EVENTS_PAYLOAD["instances"]})
@@ -1189,7 +1202,7 @@ async def test_instance_mode_reads_events_under_either_envelope_key(
 
     params = events.calls.last.request.url.params
     assert params["program"] == "VBqh0ynB2wv"
-    assert params["pageSize"] == "2"
+    assert params["pageSize"] == "50"
     assert params["order"] == "occurredAt:desc"
     assert params["fields"] == "event,orgUnit,occurredAt,status,dataValues[dataElement,value]"
     assert report.example_count == 1
@@ -1246,6 +1259,7 @@ async def test_instance_mode_reads_a_stages_events_by_program_stage(
     mock_system_info("v42")
     await _scaffold_tracker_project(tmp_path, examples='per_target = 1\nsource = "instance"')
     _mock_tracker_metadata()
+    _mock_reporting_unit()
     _mock_tracked_entities()
     events = respx.get(f"{_HOST}/api/tracker/events").mock(
         return_value=httpx.Response(200, json={"instances": [_TRACKER_EVENT]})
@@ -1260,7 +1274,8 @@ async def test_instance_mode_reads_a_stages_events_by_program_stage(
         "event,orgUnit,occurredAt,status,enrollment,trackedEntity,dataValues[dataElement,value]"
     )
     assert report.example_count == 2
-    assert [note.message for note in report.notes] == []
+    assert [note.category for note in report.notes] == [GenerateNoteCategory.PERSONAL_DATA]
+    assert "Child Programme" in report.notes[0].message
     content = (tmp_path / "ig" / "input" / "fsh" / EXAMPLES_DIRECTORY / "A03MvHHogjR-1.fsh").read_text(encoding="utf-8")
     assert "Instance: QuestionnaireResponse-Ev2aaaaaaaa" in content
     assert "InstanceOf: D2TrackerEventResponse" in content
@@ -1282,6 +1297,7 @@ async def test_instance_mode_reads_a_registration_from_the_people_the_program_en
     mock_system_info("v42")
     await _scaffold_tracker_project(tmp_path, examples='per_target = 1\nsource = "instance"')
     _mock_tracker_metadata()
+    _mock_reporting_unit()
     tracked_entities = _mock_tracked_entities()
     respx.get(f"{_HOST}/api/tracker/events").mock(return_value=httpx.Response(200, json={"instances": []}))
 
@@ -1315,6 +1331,7 @@ async def test_a_stage_event_missing_its_enrollment_degrades_to_the_base_resourc
     mock_system_info("v42")
     await _scaffold_tracker_project(tmp_path, examples='per_target = 1\nsource = "instance"')
     _mock_tracker_metadata()
+    _mock_reporting_unit()
     _mock_tracked_entities([])
     without_enrollment = {key: value for key, value in _TRACKER_EVENT.items() if key != "enrollment"}
     respx.get(f"{_HOST}/api/tracker/events").mock(
@@ -2240,3 +2257,108 @@ def test_a_captured_value_answering_a_computed_question_is_dropped_and_tallied()
     assert any("a program rule computes the answer to" in message for message in messages)
     assert any("E1307" in message for message in messages)
     assert any("Logged reading (Dea2aaaaaaa)" in message for message in messages)
+
+
+@respx.mock
+async def test_two_attribute_option_combos_of_one_unit_and_period_are_two_examples(
+    probe_profile: None,  # noqa: ARG001
+    mock_system_info: Callable[..., None],
+    tmp_path: Path,
+) -> None:
+    """DHIS2 keys a form by unit, period and attribute option combo, so each combo's form has an id of its own."""
+    mock_system_info("v42")
+    await _scaffold_project(tmp_path, examples='per_target = 2\nsource = "instance"')
+    _mock_metadata()
+    _mock_reporting_unit()
+    values = [
+        {
+            "dataElement": "De1aaaaaaaa",
+            "period": "202606",
+            "orgUnit": _REPORTING_ORG_UNIT,
+            "categoryOptionCombo": "Coc1aaaaaaa",
+            "attributeOptionCombo": combo,
+            "value": value,
+        }
+        for combo, value in (("AocPartnerA", "11"), ("AocPartnerB", "99"))
+    ]
+    respx.get(f"{_HOST}/api/dataValueSets").mock(
+        return_value=httpx.Response(200, json={**_DATA_VALUE_SET, "dataValues": values})
+    )
+    respx.get(f"{_HOST}/api/tracker/events").mock(return_value=httpx.Response(200, json={"instances": []}))
+
+    await service.generate_examples(resolve_profile("probe"), load_project(tmp_path))
+
+    directory = tmp_path / "ig" / "input" / "fsh" / EXAMPLES_DIRECTORY
+    declared = [
+        line
+        for path in sorted(directory.glob("BfMAe6Itzgt-*.fsh"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("Instance:")
+    ]
+    assert declared == [
+        "Instance: QuestionnaireResponse-BfMAe6Itzgt-202606-Ou1aaaaaaaa-AocPartnerA",
+        "Instance: QuestionnaireResponse-BfMAe6Itzgt-202606-Ou1aaaaaaaa-AocPartnerB",
+    ]
+
+
+@respx.mock
+async def test_a_record_of_an_unpublished_organisation_unit_is_no_example(
+    probe_profile: None,  # noqa: ARG001
+    mock_system_info: Callable[..., None],
+    tmp_path: Path,
+) -> None:
+    """Every example is a reference to a Location, so a unit the guide publishes none for is passed over and named."""
+    mock_system_info("v42")
+    await _scaffold_project(tmp_path, examples='per_target = 1\nsource = "instance"')
+    _mock_metadata()
+    respx.get(f"{_HOST}/api/dataValueSets").mock(return_value=httpx.Response(200, json=_DATA_VALUE_SET))
+    events = [
+        {"event": "Ev1aaaaaaaa", "orgUnit": _REPORTING_ORG_UNIT, "occurredAt": "2026-05-02T10:00:00.000"},
+        {"event": "Ev2aaaaaaaa", "orgUnit": _ROOT_ORG_UNIT, "occurredAt": "2026-05-01T10:00:00.000"},
+    ]
+    respx.get(f"{_HOST}/api/tracker/events").mock(return_value=httpx.Response(200, json={"instances": events}))
+
+    report = await service.generate_examples(resolve_profile("probe"), load_project(tmp_path))
+
+    written = "".join(
+        path.read_text(encoding="utf-8")
+        for path in (tmp_path / "ig" / "input" / "fsh" / EXAMPLES_DIRECTORY).glob("*.fsh")
+    )
+    assert report.example_count == 1
+    assert "QuestionnaireResponse-Ev2aaaaaaaa" in written
+    assert _REPORTING_ORG_UNIT not in written
+    passed_over = [note for note in report.notes if "publishes no Location for were passed over" in note.message]
+    assert len(passed_over) == 1
+    assert _REPORTING_ORG_UNIT in passed_over[0].message
+
+
+def test_an_event_example_stands_still_while_the_calendar_moves() -> None:
+    """A published event example is dated from a fixed day, so a regenerate tomorrow writes the same bytes."""
+    pinned = datetime.date(2026, 1, 1)
+    days = (datetime.date(2026, 7, 27), datetime.date(2026, 7, 28))
+
+    first, second = (
+        build_synthetic_responses(
+            [_EVENT_PROGRAM, _CHILD_REGISTRATION], [], 2, _ROOT_ORG_UNIT, day, event_reference_date=pinned
+        ).responses
+        for day in days
+    )
+
+    assert first == second
+    assert all("2025-12-02" <= (response.authored or "") < "2026-01-01" for response in first)
+
+
+def test_a_published_period_moves_once_a_month(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reporting period is read from the first of the month, which is what steadies a daily form's example."""
+
+    class _Clock(datetime.datetime):
+        """A clock standing on one day."""
+
+        @classmethod
+        def now(cls, tz: datetime.tzinfo | None = None) -> _Clock:
+            """The day the run happens on."""
+            return cls(2026, 7, 27, 12, tzinfo=tz)
+
+    monkeypatch.setattr(service, "datetime", _Clock)
+
+    assert service._example_reference_date() == datetime.date(2026, 7, 1)

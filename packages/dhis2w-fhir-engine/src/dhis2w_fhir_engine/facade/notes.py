@@ -37,6 +37,9 @@ class GenerateNoteCategory(StrEnum):
     #: The instance holds no usable value where the target needed one, so the emitted resource is degraded.
     INSTANCE_DATA_GAP = "instance-data-gap"
 
+    #: A published example that is a real person's record, which the project's example source asked for.
+    PERSONAL_DATA = "personal-data"
+
     #: What the emitted volume costs the IG publisher's own build.
     BUILD_COST = "build-cost"
 
