@@ -51,8 +51,10 @@ graph LR
 | You put a refused receipt back with `d2w fhir requeue` | `d2w fhir forward`, or the server if it was already retrying that capture |
 
 **A retry cannot write a capture twice.** A capture carries one identity on every attempt,
-so where an earlier attempt landed and its answer was lost, DHIS2 answers "already exists"
-and the receipt is filed as `forwarded` rather than `rejected`.
+so where an earlier attempt landed and its answer was lost, DHIS2 answers "already exists".
+What DHIS2 holds is then read back and compared - whose it is, where, when, and every answer -
+and only a match is filed as `forwarded`. A person DHIS2 holds without the enrollment the
+capture creates, or an event of another person under the same `identifier`, is not a match.
 
 **A server only sends what it took on sending.** A receipt it held because DHIS2 could
 not be reached says so on its file, and a restart goes on trying it. Everything else
@@ -81,11 +83,16 @@ validate-only mode.
 
 | Payload | Endpoint | Dry run | Import |
 | --- | --- | --- | --- |
-| Aggregate response | `POST /api/dataValueSets` | `dryRun=true` | *(no extra parameter)* |
+| Aggregate response | `POST /api/dataValueSets` | `dryRun=true` | `dryRun=true`, then *(no extra parameter)* |
 | Tracker registration | `POST /api/tracker` | `importMode=VALIDATE` | *(no extra parameter)* |
 | Enrollment of an existing person | `POST /api/tracker` | `importMode=VALIDATE` | *(no extra parameter)* |
 | Person-only registration | `POST /api/tracker` | `importMode=VALIDATE` | *(no extra parameter)* |
 | Event / tracker event | `POST /api/tracker` | `importMode=VALIDATE` | *(no extra parameter)* |
+
+**An aggregate form lands whole or not at all.** DHIS2 stores the values of a set it accepts
+and ignores the ones it refuses, so an import checks each form first and commits only one
+DHIS2 takes whole. A form with one bad value is refused, its report names that value, and
+none of its values are stored.
 
 Both endpoints run every rule they would run for a committed import and
 persist nothing, so a green dry run means DHIS2 itself has agreed to the

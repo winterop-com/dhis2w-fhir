@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, Eraser, Send, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
@@ -441,6 +441,8 @@ export function FormFill() {
         setEnvelope(null)
         setUncapturable(null)
         setIssues([])
+        setFilling(false)
+        setBusy(false)
         setAttributeOptionCombo(null)
         setReportingUnit(null)
         setKeptUnitNotAdmitted(false)
@@ -450,6 +452,15 @@ export function FormFill() {
         setExistingPerson(null)
         clearStatedDates()
     }
+
+    // Which form is on screen, for a fill or a submission that answers after the page has moved on.
+    const formOnScreen = useRef<string | null>(null)
+    useEffect(() => {
+        formOnScreen.current = questionnaireId
+        return () => {
+            formOnScreen.current = null
+        }
+    }, [questionnaireId])
 
     useEffect(() => {
         let cancelled = false
@@ -540,6 +551,8 @@ export function FormFill() {
             chosenComboCode,
         )
             .then((generated) => {
+                // A draw for a form somebody has left belongs to no form on screen.
+                if (formOnScreen.current !== questionnaireId) return
                 setEnvelope(generated)
                 setAttributeOptionCombo((current) =>
                     refilledAttributeOptionCombo(current, generated, attributeOptionComboChosen),
@@ -568,11 +581,14 @@ export function FormFill() {
                 })
             })
             .catch((failure: unknown) => {
+                if (formOnScreen.current !== questionnaireId) return
                 toast.error('The server could not fill this form with test data', {
                     description: failure instanceof Error ? failure.message : String(failure),
                 })
             })
-            .finally(() => setFilling(false))
+            .finally(() => {
+                if (formOnScreen.current === questionnaireId) setFilling(false)
+            })
     }, [
         filling,
         questionnaire,
@@ -673,12 +689,17 @@ export function FormFill() {
     // asks nothing cannot be answered at all, which is a different fact and is stated as itself.
     const asksNothing = spec.questionLinkIds.length === 0
     const nothingAnswered = !asksNothing && answered === 0
+    // The fifth: whom the submission is about. Somebody who said they would find the person or the
+    // enrollment in the instance and has not is not asking for a new person or for the draft's pair,
+    // and a submission built on either would be filed under somebody nobody chose.
+    const missingPerson = registersAPersonHere && personSource === 'instance' && existingPerson === null
+    const missingEnrollment = enrollmentOffer.active && enrollmentSource === 'instance' && enrollment === null
 
     const submit = async (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault()
         if (!receivesSubmissions) return
         if (busy || missingAttributeOptionCombo || unfitReportingPeriod || breaches.length > 0) return
-        if (asksNothing || nothingAnswered) return
+        if (asksNothing || nothingAnswered || missingPerson || missingEnrollment) return
         setBusy(true)
         setIssues([])
         try {
@@ -726,10 +747,10 @@ export function FormFill() {
                     : 'Not yet sent to this DHIS2 instance'
                 toast.warning(standing, { description: stored, action: open })
             }
-            navigate('/responses')
+            if (formOnScreen.current === questionnaireId) navigate('/responses')
         } catch (failure: unknown) {
             if (failure instanceof FhirRequestError && failure.outcome !== null) {
-                setIssues(failure.outcome.issue)
+                if (formOnScreen.current === questionnaireId) setIssues(failure.outcome.issue)
                 // A 5xx is about reaching the instance rather than about this form, and nothing was kept.
                 toast.error(
                     failure.status === 504
@@ -746,7 +767,7 @@ export function FormFill() {
                 })
             }
         } finally {
-            setBusy(false)
+            if (formOnScreen.current === questionnaireId) setBusy(false)
         }
     }
 
@@ -953,6 +974,8 @@ export function FormFill() {
                         asksNothing ||
                         nothingAnswered ||
                         missingAttributeOptionCombo ||
+                        missingPerson ||
+                        missingEnrollment ||
                         unfitReportingPeriod ||
                         breaches.length > 0
                     }
@@ -1020,6 +1043,8 @@ export function FormFill() {
                     {missingAttributeOptionCombo && (
                         <p>Choose an attribute option combination before submitting</p>
                     )}
+                    {missingPerson && <p>Choose who this registration is about before submitting</p>}
+                    {missingEnrollment && <p>Choose the enrollment this event is for before submitting</p>}
                     {unfitReportingPeriod && (
                         <p>
                             {reportingPeriod.trim() === ''

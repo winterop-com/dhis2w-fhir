@@ -837,7 +837,7 @@ def _read_envelope_body(path: Path) -> dict[str, object]:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except OSError as error:
         raise SpoolReadError(f"{path}: the file cannot be read ({error})") from error
-    except json.JSONDecodeError as error:
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise _MalformedReceiptError(f"not readable as JSON ({error})") from error
     if not isinstance(raw, dict):
         raise _MalformedReceiptError("expected a JSON object holding a stored response envelope")

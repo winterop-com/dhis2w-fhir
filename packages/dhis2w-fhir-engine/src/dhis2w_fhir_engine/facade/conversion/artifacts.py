@@ -59,8 +59,9 @@ __all__ = [
 #: Directory under the IG that SUSHI compiles the emitted FSH into.
 COMPILED_RESOURCES_RELATIVE_PATH = "fsh-generated/resources"
 
-#: The form kind whose questions are tracked entity attributes rather than data elements.
-_REGISTRATION_FORM_KIND = "tracker"
+#: The form kinds whose questions are tracked entity attributes rather than data elements: a registration in a
+#: program, and a person registered in none.
+_ATTRIBUTE_FORM_KINDS = frozenset({"tracker", "tracked-entity"})
 
 #: The one resource type an unreadable document fails the load over, because a skipped form refuses
 #: every response answering it - and refuses it as a fact about the data rather than about the guide.
@@ -225,8 +226,8 @@ def bound_question_uids(artifacts: CompiledArtifacts, naming: ConversionNaming) 
 
     The forms are flattened with the very call the context builds them with, so the UIDs asked of the
     instance are exactly the ones a translated answer will be keyed by - a disaggregated cell's
-    `<dataElement>.<categoryOptionCombo>` link id contributing its data element once. A tracker
-    registration form's link ids are tracked entity attribute UIDs, so they are collected apart:
+    `<dataElement>.<categoryOptionCombo>` link id contributing its data element once. A registration
+    form's link ids are tracked entity attribute UIDs, so they are collected apart:
     they are the same question grammar keyed to a different DHIS2 object, and a different endpoint
     types them.
     """
@@ -234,7 +235,7 @@ def bound_question_uids(artifacts: CompiledArtifacts, naming: ConversionNaming) 
     attributes: set[str] = set()
     for questionnaire in artifacts.questionnaires:
         form = build_form_spec(questionnaire, naming, {}, {})
-        collected = attributes if form.form_kind == _REGISTRATION_FORM_KIND else data_elements
+        collected = attributes if form.form_kind in _ATTRIBUTE_FORM_KINDS else data_elements
         collected.update(question.data_element_uid for question in form.questions.values())
     return BoundQuestionUids(
         data_element_uids=tuple(sorted(data_elements)),

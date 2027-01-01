@@ -122,6 +122,9 @@ ANSWER_VALUE_ELEMENTS = (
 
 #: The DHIS2 wire spellings of a true and a false value, which is what a boolean answer becomes.
 _TRUE_WIRE_VALUE = "true"
+
+#: How much of an R4 `time` DHIS2 stores: `hh:mm`.
+_TIME_OF_DAY_LENGTH = 5
 _FALSE_WIRE_VALUE = "false"
 
 
@@ -267,7 +270,7 @@ def _single_value(question: QuestionSpec, answer: QuestionnaireResponseAnswer, c
     if kind == WireValueKind.DATE_TIME:
         return _date_time_value(question, answer, context)
     if kind == WireValueKind.TIME:
-        return WireValue(value=answer.valueTime)
+        return _time_value(question, answer)
     if kind == WireValueKind.URI:
         return WireValue(value=answer.valueUri)
     if kind == WireValueKind.ORGANISATION_UNIT:
@@ -318,9 +321,38 @@ def _boolean_value(question: QuestionSpec, answer: QuestionnaireResponseAnswer) 
 def _date_time_value(
     question: QuestionSpec, answer: QuestionnaireResponseAnswer, context: ConversionContext
 ) -> WireValue:
-    """Serialise a `DATETIME` answer as the zone-less wall clock DHIS2 stores."""
+    """Serialise a `DATETIME` answer as the zone-less wall clock DHIS2 stores.
+
+    R4 lets a `dateTime` stop at the day, the month or the year, and DHIS2 takes none of them as a `DATETIME`.
+    """
+    if answer.valueDateTime and "T" not in answer.valueDateTime:
+        return _refuse(
+            question,
+            ConversionRefusalCategory.UNSUPPORTED_ANSWER_VALUE,
+            f"`{question.link_id}` answers `{answer.valueDateTime}`, which states no time of day, and DHIS2 stores "
+            f"a date and a time there",
+        )
     reading = wall_clock_reading(answer.valueDateTime or "", context.timezone)
     return WireValue(value=reading.value, notes=wall_clock_notes(reading, context, link_id=question.link_id))
+
+
+def _time_value(question: QuestionSpec, answer: QuestionnaireResponseAnswer) -> WireValue:
+    """Serialise a `TIME` answer as the hours and minutes DHIS2 stores. R4 requires seconds and DHIS2 refuses them."""
+    if answer.valueTime is None:
+        return WireValue()
+    minutes, seconds = answer.valueTime[:_TIME_OF_DAY_LENGTH], answer.valueTime[_TIME_OF_DAY_LENGTH:]
+    if not seconds.strip(":0."):
+        return WireValue(value=minutes)
+    return WireValue(
+        value=minutes,
+        notes=(
+            ConversionNote(
+                category=ConversionNoteCategory.SECONDS_DROPPED,
+                message=f"`{answer.valueTime}` was sent as `{minutes}`: DHIS2 stores a time of day to the minute",
+                link_id=question.link_id,
+            ),
+        ),
+    )
 
 
 def _organisation_unit_value(

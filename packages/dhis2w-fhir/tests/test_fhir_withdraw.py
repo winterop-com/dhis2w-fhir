@@ -412,3 +412,15 @@ def test_the_command_exits_one_when_dhis2_would_not_delete(
 
     assert result.exit_code == 1, result.output
     assert "E1082" in result.output
+
+
+@respx.mock
+async def test_an_answer_with_no_import_report_leaves_the_receipt_where_it_landed(withdraw_project: Path) -> None:
+    """A rate limiter's 429 says nothing about the event, and a withdrawal is filed once and for good."""
+    _mock_instance(httpx.Response(429, json={"error": "rate limited"}))
+
+    report = await _withdraw(withdraw_project, [_EVENT_RECEIPT], import_responses=True)
+
+    assert [receipt.kind for receipt in report.receipts] == [service.WithdrawalKind.REFUSED]
+    assert (withdraw_project / FORWARDED_RESPONSES_RELATIVE_PATH / f"{_EVENT_RECEIPT}.json").is_file()
+    assert not (withdraw_project / WITHDRAWN_RESPONSES_RELATIVE_PATH).exists()

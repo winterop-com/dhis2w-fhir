@@ -591,6 +591,28 @@ test.describe('a registration answering for a person the instance already holds'
         expect(receipt.item?.map((item) => item.linkId)).toEqual(['TeaHousehld'])
     })
 
+    test('takes no submission while the person is being chosen again', async ({ page }) => {
+        await serveALiveInstance(page)
+        const opened = page.waitForResponse((response) => response.url().includes('$generate'))
+        await page.goto(`/#/forms/${REGISTRATION_FORM}`)
+        await opened
+
+        await page.getByRole('radio', { name: 'Find in this DHIS2 instance' }).check()
+        await page.getByLabel('Household size').fill('4')
+        const unchosen = page.getByText('Choose who this registration is about before submitting')
+        await expect(unchosen).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled()
+
+        await findAndChoose(page)
+        await expect(page.getByRole('button', { name: 'Submit' })).toBeEnabled()
+
+        // Searching again lets go of the person, so nothing on this form is about them any more.
+        await page.getByRole('button', { name: 'Choose a different person' }).click()
+        await expect(unchosen).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled()
+        await expect(page.getByTestId('patient-enrollments')).toHaveCount(0)
+    })
+
     test('goes back to a new person, and the questions come back with it', async ({ page }) => {
         await serveALiveInstance(page)
         const opened = page.waitForResponse((response) => response.url().includes('$generate'))
@@ -629,6 +651,28 @@ test.describe('a registration answering for a person the instance already holds'
  * refuses an event filed against one.
  */
 test.describe('a stage form finding its enrollment in the instance', () => {
+    test('files nothing for a person who is no longer chosen', async ({ page }) => {
+        await serveALiveInstance(page)
+        const opened = page.waitForResponse((response) => response.url().includes('$generate'))
+        await page.goto(`/#/forms/${STAGE_FORM}`)
+        await opened
+        await page.getByRole('button', { name: 'Fill with test data' }).click()
+        await expect(page.getByText('Filled with test data')).toBeVisible()
+
+        const unchosen = page.getByText('Choose the enrollment this event is for before submitting')
+        await page.getByRole('radio', { name: 'Enrollments in this DHIS2 instance' }).check()
+        await expect(unchosen).toBeVisible()
+        await findAndChoose(page)
+        // The person alone is not the choice: an event is filed against one of their enrollments.
+        await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled()
+        await page.getByRole('button', { name: `Answer for the enrollment ${COMPLETED_ENROLLMENT}` }).click()
+        await expect(page.getByRole('button', { name: 'Submit' })).toBeEnabled()
+
+        await page.getByRole('button', { name: 'Choose a different person' }).click()
+        await expect(unchosen).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled()
+    })
+
     test('offers this program’s enrollments only, warns on the completed one, and submits with it', async ({
         page,
         request,

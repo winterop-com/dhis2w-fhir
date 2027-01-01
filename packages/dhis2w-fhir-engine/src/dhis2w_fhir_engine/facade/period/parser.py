@@ -97,7 +97,10 @@ def parse_period(iso: str) -> PeriodValue:
     if len(iso) < _MINIMUM_LENGTH or len(iso) > _MAXIMUM_LENGTH:
         raise ValueError(f"not a DHIS2 ISO period: {iso!r} (expected 4 to 11 characters)")
     year = _digits(iso, 0, 4)
-    parsed = _parse_by_length(iso, year)
+    try:
+        parsed = _parse_by_length(iso, year)
+    except OverflowError as error:
+        raise ValueError(f"not a DHIS2 ISO period: {iso!r} (it starts or ends outside the calendar)") from error
     if parsed is None:
         raise ValueError(f"not a DHIS2 ISO period: {iso!r}")
     return parsed

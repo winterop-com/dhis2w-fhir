@@ -216,6 +216,9 @@ class ConversionNoteCategory(StrEnum):
     #: A timestamp carrying no offset, taken as already being the wall clock DHIS2 stores.
     TIMESTAMP_UNZONED = "timestamp-unzoned"
 
+    #: A time of day answered to the second, which DHIS2 stores to the minute.
+    SECONDS_DROPPED = "seconds-dropped"
+
     #: The D2Period date range disagrees with the ISO period it rides beside; the ISO period wins.
     PERIOD_RANGE_IGNORED = "period-range-ignored"
 

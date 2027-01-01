@@ -27,12 +27,14 @@ import httpx2
 import pytest
 from dhis2w_fhir_engine.facade.config import FhirProject
 from dhis2w_fhir_engine.facade.conversion import ConversionNaming, build_conversion_context, translate_response
+from dhis2w_fhir_engine.facade.conversion.artifacts import bound_question_uids, load_compiled_artifacts
 from dhis2w_fhir_engine.facade.settings import ServeSettings
 from dhis2w_fhir_engine.facade.store import load_compiled_store
 from dhis2w_fhir_engine.r4.resources import Questionnaire, QuestionnaireResponse
 from dhis2w_fhir_serve.app import create_app
 from fastapi import FastAPI
 from fixture_many_types import (
+    ASSET_TAG_ATTRIBUTE,
     MANY_TRACKED_ENTITY_TYPES,
     FixtureTrackedEntityType,
     build_many_types_project,
@@ -115,3 +117,11 @@ async def test_a_generated_registration_of_any_type_translates_to_its_own_dhis2_
     assert result.tracked_entity is not None
     assert result.tracked_entity.trackedEntityType == published.uid
     assert result.tracked_entity.trackedEntity == generated["subject"]["identifier"]["value"]
+
+
+def test_a_person_only_form_asks_for_tracked_entity_attributes(many_types_project: FhirProject) -> None:
+    """Its value types are read from the attributes, which is what tells a `TRUE_ONLY` answer from a `BOOLEAN`."""
+    naming = ConversionNaming.from_config(many_types_project.config.generate, many_types_project.config.ig.canonical)
+    bound = bound_question_uids(load_compiled_artifacts(many_types_project), naming)
+    assert ASSET_TAG_ATTRIBUTE in bound.tracked_entity_attribute_uids
+    assert ASSET_TAG_ATTRIBUTE not in bound.data_element_uids

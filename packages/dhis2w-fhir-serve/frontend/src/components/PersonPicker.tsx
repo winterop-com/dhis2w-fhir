@@ -1,5 +1,3 @@
-import { useState } from 'react'
-
 import { PatientEnrollmentList } from '@/components/PatientEnrollments'
 import { PatientSearch } from '@/components/PatientSearch'
 import { Button } from '@/components/ui/button'
@@ -77,7 +75,6 @@ export function PersonPicker({
     chosen: PatientProjection | null
     onChange: (source: PersonSource, patient: PatientProjection | null) => void
 }) {
-    const [searching, setSearching] = useState(false)
     const enrollments = usePatientEnrollments(chosen?.trackedEntityUid ?? null)
     const offersInstance = support === 'supported'
     // THE TYPE DECIDES THE WORDS, exactly as it does on the register's own screens. A project that
@@ -114,10 +111,7 @@ export function PersonPicker({
                         name="person-source"
                         className="accent-primary size-4"
                         checked={source === 'new'}
-                        onChange={() => {
-                            setSearching(false)
-                            onChange('new', null)
-                        }}
+                        onChange={() => onChange('new', null)}
                     />
                     <label htmlFor={NEW_PERSON_ID} className="text-sm">
                         New {words.one}
@@ -131,10 +125,7 @@ export function PersonPicker({
                             name="person-source"
                             className="accent-primary size-4"
                             checked={source === 'instance'}
-                            onChange={() => {
-                                setSearching(true)
-                                onChange('instance', chosen)
-                            }}
+                            onChange={() => onChange('instance', null)}
                         />
                         <label htmlFor={INSTANCE_PERSON_ID} className="text-sm">
                             Find in this DHIS2 instance
@@ -150,24 +141,21 @@ export function PersonPicker({
                 </p>
             )}
 
-            {source === 'instance' && (searching || chosen === null) && (
+            {source === 'instance' && chosen === null && (
                 <PatientSearch
                     controlId="person-identifier"
                     enabled
                     resource={resource}
                     subject={subject}
-                    onChoose={(patient) => {
-                        setSearching(false)
-                        onChange('instance', patient)
-                    }}
+                    onChoose={(patient) => onChange('instance', patient)}
                 />
             )}
 
-            {source === 'instance' && chosen !== null && !searching && (
+            {source === 'instance' && chosen !== null && (
                 <div className="grid gap-2">
                     <ChosenPerson person={chosen} />
                     <div>
-                        <Button type="button" variant="outline" size="sm" onClick={() => setSearching(true)}>
+                        <Button type="button" variant="outline" size="sm" onClick={() => onChange('instance', null)}>
                             Choose a different {words.one}
                         </Button>
                     </div>

@@ -1545,13 +1545,12 @@ export function slotAnswer(node: QuestionnaireNode, slot: AnswerSlot): Questionn
             if (slot.text === 'false' && node.valueType !== TRUE_ONLY_VALUE_TYPE) return { valueBoolean: false }
             return null
         case 'valueDecimal': {
-            const parsed = Number(slot.text)
-            return slot.text.trim() === '' || Number.isNaN(parsed) ? null : { valueDecimal: parsed }
+            const parsed = typedNumber(slot.text)
+            return parsed === null ? null : { valueDecimal: parsed }
         }
         case 'valueInteger': {
-            const parsed = Number(slot.text)
-            if (slot.text.trim() === '' || !Number.isInteger(parsed)) return null
-            return { valueInteger: parsed }
+            const parsed = typedNumber(slot.text)
+            return parsed === null || !Number.isSafeInteger(parsed) ? null : { valueInteger: parsed }
         }
         case 'valueDate':
             return slot.text.trim() === '' ? null : { valueDate: slot.text }
@@ -2083,13 +2082,20 @@ export function comboFilterPlaceholder(rows: readonly ComboRow[], axisName: stri
 }
 
 /**
- * What a decimal literal looks like, which is the only thing a total is willing to add.
+ * What a decimal literal looks like, which is the only thing an answer or a total reads as a number.
  *
  * `Number` is a wider parser than a person typing counts means to reach: it reads `0x10` as sixteen,
- * ` ` as zero and `Infinity` as a quantity. A total that added any of those would be a figure nobody
- * could account for, so the literal has to look like a number before it is read as one.
+ * ` ` as zero and `Infinity` as a quantity. An answer or a total holding any of those would be a
+ * figure nobody typed, so the literal has to look like a number before it is read as one.
  */
 const DECIMAL_LITERAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
+
+/** The number a box holds, or null for text that is not one a submission can carry. */
+function typedNumber(text: string): number | null {
+    const literal = text.trim()
+    const parsed = DECIMAL_LITERAL.test(literal) ? Number(literal) : Number.NaN
+    return Number.isFinite(parsed) ? parsed : null
+}
 
 /**
  * What the boxes of one row - or of one band - currently add up to, or null when they add to nothing.
@@ -2280,7 +2286,7 @@ export const PERIOD_SHAPES: ReadonlyMap<string, PeriodShape> = new Map<string, P
     ['Weekly', { placeholder: '2026W30', example: '2026W30', pattern: /^\d{4}W([1-9]|[1-4]\d|5[0-3])$/ }],
     ['BiWeekly', { placeholder: '2026BiW15', example: '2026BiW15', pattern: /^\d{4}BiW([1-9]|1\d|2[0-7])$/ }],
     ['Monthly', { placeholder: '202607', example: '202607', pattern: /^\d{4}(0[1-9]|1[0-2])$/ }],
-    ['BiMonthly', { placeholder: '202604B', example: '202604B', pattern: /^\d{4}(0[13579]|11)B$/ }],
+    ['BiMonthly', { placeholder: '202604B', example: '202604B', pattern: /^\d{4}0[1-6]B$/ }],
     ['Quarterly', { placeholder: '2026Q3', example: '2026Q3', pattern: /^\d{4}Q[1-4]$/ }],
     ['SixMonthly', { placeholder: '2026S2', example: '2026S2', pattern: /^\d{4}S[12]$/ }],
     ['Yearly', { placeholder: '2026', example: '2026', pattern: /^\d{4}$/ }],
@@ -2454,7 +2460,8 @@ const PERIOD_FAMILIES: ReadonlyMap<string, PeriodFamily> = new Map<string, Perio
                 const current = monthsBefore(today, 0)
                 const { year, monthIndex } = monthsBefore(today, (current.monthIndex % 2) + back * 2)
                 return {
-                    iso: `${String(year)}${twoDigits(monthIndex + 1)}B`,
+                    // DHIS2 numbers the two-month periods of a year 1 to 6, and not by their first month.
+                    iso: `${String(year)}${twoDigits(monthIndex / 2 + 1)}B`,
                     label: `${MONTH_NAMES[monthIndex]} to ${MONTH_NAMES[monthIndex + 1]} ${String(year)}`,
                 }
             },

@@ -3987,7 +3987,8 @@ class WithdrawalKind(StrEnum):
     #: A dry run: DHIS2 validated the delete, wrote nothing, and the receipt is untouched in `forwarded/`.
     WOULD_RETRACT = "would-retract"
 
-    #: DHIS2 refused the delete. The receipt stays in `forwarded/`, because what it says is still true.
+    #: DHIS2 refused the delete, or the answer carried no import report and so says nothing about the event.
+    #: The receipt stays in `forwarded/`, because what it says is still true.
     REFUSED = "refused"
 
 
@@ -4142,7 +4143,7 @@ async def _withdraw_one(
     params = {**_TRACKER_DELETE_PARAMS, **(_TRACKER_DRY_RUN_PARAMS if dry_run else {})}
     body: dict[str, Any] = {_TRACKER_EVENTS_KEY: [{"event": event_uid}]}
     outcome = _tracker_import_outcome(await _post_body(client, _TRACKER_PATH, body, params))
-    if outcome.is_rejected:
+    if not outcome.is_accepted:
         kind = WithdrawalKind.REFUSED
     else:
         kind = WithdrawalKind.WOULD_RETRACT if dry_run else WithdrawalKind.RETRACTED

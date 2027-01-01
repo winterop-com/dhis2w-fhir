@@ -148,8 +148,9 @@ export function periodSpan(iso: string, periodType: string | null): PeriodSpan |
     if (periodType === 'Monthly' && /^\d{6}$/.test(identifier)) {
         return monthsSpan(Number(identifier.slice(0, 4)), Number(identifier.slice(4, 6)) - 1, 1)
     }
-    if (periodType === 'BiMonthly' && /^\d{6}B$/.test(identifier)) {
-        return monthsSpan(Number(identifier.slice(0, 4)), Number(identifier.slice(4, 6)) - 1, 2)
+    if (periodType === 'BiMonthly') {
+        const pair = /^(\d{4})0([1-6])B$/.exec(identifier)
+        return pair === null ? null : monthsSpan(Number(pair[1]), (Number(pair[2]) - 1) * 2, 2)
     }
     if (periodType === 'Quarterly') {
         const quarter = /^(\d{4})Q([1-4])$/.exec(identifier)

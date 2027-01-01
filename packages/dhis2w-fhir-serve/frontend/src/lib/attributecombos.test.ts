@@ -63,7 +63,7 @@ describe('the days one DHIS2 period covers', () => {
         expect(periodSpan('20161015', 'Daily')).toEqual({ start: '2016-10-15', end: '2016-10-15' })
         expect(periodSpan('2026W30', 'Weekly')).toEqual({ start: '2026-07-20', end: '2026-07-26' })
         expect(periodSpan('201610', 'Monthly')).toEqual({ start: '2016-10-01', end: '2016-10-31' })
-        expect(periodSpan('201609B', 'BiMonthly')).toEqual({ start: '2016-09-01', end: '2016-10-31' })
+        expect(periodSpan('201605B', 'BiMonthly')).toEqual({ start: '2016-09-01', end: '2016-10-31' })
         expect(periodSpan('2016Q4', 'Quarterly')).toEqual({ start: '2016-10-01', end: '2016-12-31' })
         expect(periodSpan('2016S2', 'SixMonthly')).toEqual({ start: '2016-07-01', end: '2016-12-31' })
         expect(periodSpan('2016', 'Yearly')).toEqual({ start: '2016-01-01', end: '2016-12-31' })

@@ -5,10 +5,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+import pytest
 from dhis2w_client.errors import Dhis2ApiError
-from dhis2w_client.generated.v43.tracker import TrackerDataValue, TrackerEvent
+from dhis2w_client.generated.v43.tracker import (
+    TrackerAttribute,
+    TrackerDataValue,
+    TrackerEnrollment,
+    TrackerEvent,
+    TrackerTrackedEntity,
+)
 from dhis2w_fhir_engine.facade.conversion import capture_identifier_label, receipt_event_uid, response_event_uid
-from dhis2w_fhir_engine.facade.forward import event_already_holds
+from dhis2w_fhir_engine.facade.conversion.schemas import ConversionResult, ConversionTargetKind
+from dhis2w_fhir_engine.facade.forward import event_already_holds, payload_already_held
 from dhis2w_fhir_engine.r4.resources import QuestionnaireResponse
 
 _FORM = "http://example.org/fhir/Questionnaire/anc-visit"
@@ -119,3 +127,116 @@ async def test_a_stage_dhis2_fills_in_for_an_event_program_is_not_a_difference()
     """An event program's payload names no stage, and DHIS2 stores its one stage."""
     sent = _event("62").model_copy(update={"programStage": None})
     assert await event_already_holds(_Reader(_held("62")), sent)
+
+
+async def test_the_same_answers_for_another_person_are_another_submission() -> None:
+    """Two visits of one day with the same answers differ only in whose they are."""
+    held = {**_held("62"), "enrollment": "EnPatient02", "trackedEntity": "TePatient02"}
+    sent = _event("62").model_copy(update={"enrollment": "EnPatient01"})
+    assert not await event_already_holds(_Reader(held), sent)
+    assert await event_already_holds(_Reader(held), sent.model_copy(update={"enrollment": "EnPatient02"}))
+
+
+class _Instance(_Reader):
+    """A connection that answers each read from the objects it holds, by uid."""
+
+    def __init__(self, objects: dict[str, dict[str, Any]], *, status: int = 404) -> None:
+        super().__init__(None)
+        self.objects = objects
+        self.status = status
+        self.reads: list[tuple[str, dict[str, Any]]] = []
+
+    async def get_raw(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Answer with the object the path names, or with the status this instance fails under."""
+        self.reads.append((path, params or {}))
+        held = self.objects.get(path.rsplit("/", 1)[-1])
+        if held is None:
+            raise Dhis2ApiError(self.status, "no such object", {})
+        return held
+
+
+_PERSON = {
+    "trackedEntity": "TePerson001",
+    "trackedEntityType": "TetPerson01",
+    "orgUnit": "DiszpKrYNg8",
+    "attributes": [{"attribute": "TeaName0001", "value": "Ana"}, {"attribute": "TeaParity01", "value": "2"}],
+}
+_ENROLLMENT = {
+    "enrollment": "EnPerson001",
+    "trackedEntity": "TePerson001",
+    "program": "PrAnc000001",
+    "orgUnit": "DiszpKrYNg8",
+    "enrolledAt": "2026-10-31T00:00:00.000",
+    "attributes": [{"attribute": "TeaParity01", "value": "2"}],
+}
+
+
+def _registration() -> ConversionResult:
+    """A registration creating one person and their enrollment."""
+    return ConversionResult(
+        target_kind=ConversionTargetKind.TRACKER,
+        tracked_entity=TrackerTrackedEntity(
+            trackedEntity="TePerson001",
+            trackedEntityType="TetPerson01",
+            orgUnit="DiszpKrYNg8",
+            attributes=[TrackerAttribute(attribute="TeaName0001", value="Ana")],
+            enrollments=[
+                TrackerEnrollment(
+                    enrollment="EnPerson001",
+                    program="PrAnc000001",
+                    orgUnit="DiszpKrYNg8",
+                    enrolledAt=datetime(2026, 10, 31),
+                    attributes=[TrackerAttribute(attribute="TeaParity01", value="2")],
+                )
+            ],
+        ),
+    )
+
+
+async def test_a_registration_dhis2_holds_whole_has_landed() -> None:
+    """The person and the enrollment are both there and both what was sent."""
+    instance = _Instance({"TePerson001": _PERSON, "EnPerson001": _ENROLLMENT})
+    assert await payload_already_held(instance, _registration())
+    assert instance.reads[0][1]["program"] == "PrAnc000001"
+
+
+async def test_a_registration_whose_enrollment_is_missing_has_not_landed() -> None:
+    """DHIS2 answers a person it holds with "already exists" and creates nothing, the enrollment included."""
+    assert not await payload_already_held(_Instance({"TePerson001": _PERSON}), _registration())
+
+
+@pytest.mark.parametrize(
+    ("uid", "changed"),
+    [
+        ("TePerson001", {"attributes": [{"attribute": "TeaName0001", "value": "Bea"}]}),
+        ("TePerson001", {"orgUnit": "ImspTQPwCqd"}),
+        ("EnPerson001", {"trackedEntity": "TePerson002"}),
+        ("EnPerson001", {"program": "PrOther0001"}),
+        ("EnPerson001", {"enrolledAt": "2026-11-01T00:00:00.000"}),
+        ("EnPerson001", {"attributes": []}),
+    ],
+)
+async def test_a_registration_dhis2_holds_differently_has_not_landed(uid: str, changed: dict[str, Any]) -> None:
+    """A uid somebody else's record holds is not this capture arriving."""
+    objects = {"TePerson001": _PERSON, "EnPerson001": _ENROLLMENT}
+    objects[uid] = {**objects[uid], **changed}
+    assert not await payload_already_held(_Instance(objects), _registration())
+
+
+async def test_an_enrollment_of_a_person_dhis2_already_held_is_compared_on_its_own() -> None:
+    """A linked registration creates the enrollment alone, so the enrollment alone is read back."""
+    nested = _registration().tracked_entity
+    assert nested is not None and nested.enrollments
+    result = ConversionResult(
+        target_kind=ConversionTargetKind.TRACKER_ENROLLMENT,
+        enrollment=nested.enrollments[0].model_copy(update={"trackedEntity": "TePerson001"}),
+    )
+    instance = _Instance({"EnPerson001": _ENROLLMENT})
+    assert await payload_already_held(instance, result)
+    assert [path for path, _ in instance.reads] == ["/api/tracker/enrollments/EnPerson001"]
+
+
+async def test_an_instance_that_fails_to_answer_has_not_said_the_capture_is_another() -> None:
+    """A 503 is no answer about the object, so the drain stops and the receipt keeps its place."""
+    with pytest.raises(Dhis2ApiError):
+        await payload_already_held(_Instance({}, status=503), _registration())
