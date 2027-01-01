@@ -22,7 +22,8 @@ process: the values are read once, at first use, and a running server holds what
 caller put in `Authorization` - `Basic` for a username and password, `ApiToken` for a DHIS2 personal
 access token, which is the header shape `dhis2w_client.v43.auth.pat` sends - is replayed against
 `GET /api/me` on the same instance this run reads, in a request of its own that carries the caller's
-header and NEVER the runtime's client. The facade's own credentials are not a fallback and are not a
+header and NEVER the runtime's client. An instance that cannot answer the check is a 502 rather than a
+refusal, because it said nothing about the credential. The facade's own credentials are not a fallback and are not a
 second attempt: a caller who cannot read `/api/me` cannot use this facade. The username DHIS2 answers
 with becomes the request identity, and the capture route stamps it onto the receipt.
 
@@ -80,7 +81,7 @@ from starlette.requests import Request
 
 from dhis2w_fhir_engine.facade.api.routes.context import serve_context
 from dhis2w_fhir_engine.facade.config import ServeAuth
-from dhis2w_fhir_engine.facade.refusals import ServeError
+from dhis2w_fhir_engine.facade.refusals import ServeError, UpstreamError
 
 if TYPE_CHECKING:
     from dhis2w_fhir_engine.facade.settings import ServeSettings
@@ -347,9 +348,9 @@ async def validate_with_dhis2(base_url: str, header_value: str) -> str:
     as whoever the server logs in as - which would be the facade handing out its own account. So this
     opens a plain `httpx2` client, sends exactly what arrived, and closes it.
 
-    Any answer other than a 2xx is a refusal, and so is one the instance never gave: an unreachable
-    DHIS2 means this facade cannot say who is calling, and serving the request anyway would be
-    answering the question by giving up on it.
+    A 4xx is a refusal of the credential and answers 401. An instance that cannot be reached, or that
+    fails or throttles the check, has said nothing about the credential: the request is refused with a
+    502, and the caller keeps the credential they hold.
     """
     challenge = challenge_for(ServeAuth.DHIS2)
     try:
@@ -359,10 +360,14 @@ async def validate_with_dhis2(base_url: str, header_value: str) -> str:
                 headers={"Authorization": header_value, "Accept": "application/json"},
             )
     except httpx2.HTTPError as error:
-        raise UnauthenticatedError(
-            f"this server could not reach the DHIS2 instance to check the credentials it was given ({error})",
-            challenge,
+        raise UpstreamError(
+            f"this server could not reach the DHIS2 instance to check the credentials it was given ({error})"
         ) from error
+    if answer.status_code >= 500 or answer.status_code == 429:
+        raise UpstreamError(
+            f"the DHIS2 instance behind this server could not check the credentials it was given "
+            f"(`GET {DHIS2_IDENTITY_PATH}` answered {answer.status_code})"
+        )
     if answer.status_code >= 400:
         raise UnauthenticatedError(
             f"the DHIS2 instance behind this server refused the credentials it was given "

@@ -66,7 +66,7 @@ async def test_a_served_request_logs_one_line(client: httpx2.AsyncClient, caplog
 
     lines = [line for line in _messages(caplog) if line.startswith("GET /Questionnaire")]
     assert len(lines) == 1
-    assert lines[0].startswith("GET /Questionnaire?_id=d2-pr-anc-visit-q -> 200 ")
+    assert lines[0].startswith("GET /Questionnaire?_id -> 200 ")
     assert lines[0].endswith("ms")
 
 

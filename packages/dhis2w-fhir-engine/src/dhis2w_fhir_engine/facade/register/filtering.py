@@ -75,6 +75,11 @@ ATTRIBUTE_FILTER_SEPARATOR = "|"
 ATTRIBUTE_FILTER_OPERATOR = "eq"
 
 
+def escaped_filter_value(value: str) -> str:
+    """One value as a tracker filter takes it: `/` escapes the `:` and `,` that separate a filter's parts."""
+    return value.replace("/", "//").replace(":", "/:").replace(",", "/,")
+
+
 class AttributeFilter(BaseModel):
     """One `{attributeUid}|{value}` equality a register search is narrowed by."""
 
@@ -85,7 +90,7 @@ class AttributeFilter(BaseModel):
 
     def wire_expression(self) -> str:
         """This equality as `/api/tracker/trackedEntities` takes it on a `filter=` parameter."""
-        return f"{self.attribute_uid}:{ATTRIBUTE_FILTER_OPERATOR}:{self.value}"
+        return f"{self.attribute_uid}:{ATTRIBUTE_FILTER_OPERATOR}:{escaped_filter_value(self.value)}"
 
     def folded_value(self) -> str:
         """The value as an index holding folded text matches it - see this module's note on case."""

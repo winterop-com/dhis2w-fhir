@@ -50,6 +50,7 @@ from dhis2w_fhir_engine.facade.api.passthrough import CallerCredentialReader, Up
 from dhis2w_fhir_engine.facade.api.routes.mounting import FACADE_MOUNT_PATH
 from dhis2w_fhir_engine.facade.api.routes.whoami import TOKEN_CALLER_NAME, WHOAMI_PATH, authenticated_caller
 from dhis2w_fhir_engine.facade.config import CaptureDelivery, FhirProject, ServeAuth, ServeAuthScope, load_fhir_config
+from dhis2w_fhir_engine.facade.refusals import UpstreamError
 from dhis2w_fhir_engine.facade.register.reader import FACADE_PROVENANCE_HEADER, open_pass_through_client
 from dhis2w_fhir_engine.facade.response_spool import ResponseSpool, StoredResponseEnvelope
 from dhis2w_fhir_engine.facade.settings import ServeSettings
@@ -113,7 +114,9 @@ async def _client(app: FastAPI) -> AsyncGenerator[httpx2.AsyncClient]:
     """An in-process client over one facade, with its lifespan run around the body."""
     async with app.router.lifespan_context(app):
         transport = httpx2.ASGITransport(app=app)
-        async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as http:
+        async with httpx2.AsyncClient(
+            transport=transport, base_url=BASE_URL, headers={"Content-Type": "application/fhir+json"}
+        ) as http:
             yield http
 
 
@@ -328,10 +331,9 @@ async def test_a_token_capture_records_no_submitter(
             headers={"Authorization": "Bearer first-token"},
         )
         assert created.status_code == 202
-        listing = (await http.get("/facade/spool")).json()
+        listing = (await http.get("/facade/spool", headers={"Authorization": "Bearer first-token"})).json()
 
-    captured = [row for row in listing["responses"] if row["submitted_by"] is not None]
-    assert captured == []
+    assert [row["submitted_by"] for row in listing["responses"]] == [None]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -344,16 +346,18 @@ OPEN_UNDER_WRITE = (
     "/metadata",
     "/Questionnaire",
     "/Questionnaire/d2-pr-anc-visit-q",
-    "/facade/spool",
     "/facade/uiconfig",
 )
 
+#: The addresses that answer with people's answers, which every posture asks a credential for.
+PERSONAL_READS = ("/facade/spool", "/QuestionnaireResponse", "/facade/delivery")
+
 
 @pytest.mark.parametrize("path", OPEN_UNDER_WRITE)
-async def test_the_write_scope_leaves_every_read_open(
+async def test_the_write_scope_leaves_the_published_guide_open(
     serving_project: FhirProject, deployment_tokens: None, path: str
 ) -> None:
-    """Reads, the conformance document, and the facade's own listings are served without a credential."""
+    """The conformance document, the published resources, and the screens' settings need no credential."""
     app = create_app(_settings(serving_project, ServeAuth.TOKEN, ServeAuthScope.WRITE))
 
     async with _client(app) as http:
@@ -410,33 +414,76 @@ async def test_the_facade_apis_own_contract_is_open_in_every_scope(
     ]
 
 
-async def test_the_write_scope_guards_the_create_and_nothing_else_that_posts(
+@pytest.mark.parametrize("scope", [ServeAuthScope.WRITE, ServeAuthScope.ALL])
+@pytest.mark.parametrize("path", PERSONAL_READS)
+async def test_stored_submissions_are_read_with_a_credential_in_every_scope(
+    serving_project: FhirProject, deployment_tokens: None, path: str, scope: ServeAuthScope
+) -> None:
+    """A submission holds somebody's answers, so a server that checks callers checks who reads one."""
+    app = create_app(_settings(serving_project, ServeAuth.TOKEN, scope))
+
+    async with _client(app) as http:
+        assert (await http.get(path)).status_code == 401
+        assert (await http.get(path, headers={"Authorization": "Bearer first-token"})).status_code == 200
+
+
+async def test_one_stored_submission_is_read_with_a_credential(
     serving_project: FhirProject, deployment_tokens: None
 ) -> None:
-    """`$generate` and `/facade/evaluate` are POSTs that write nothing, so a write scope leaves both open."""
+    """The id a receipt was handed out under is not what lets somebody read it."""
+    app = create_app(_settings(serving_project, ServeAuth.TOKEN, ServeAuthScope.WRITE))
+    headers = {"Authorization": "Bearer first-token"}
+
+    async with _client(app) as http:
+        listed = (await http.get("/QuestionnaireResponse", headers=headers)).json()
+        path = f"/QuestionnaireResponse/{listed['entry'][0]['resource']['id']}"
+
+        assert (await http.get(path)).status_code == 401
+        assert (await http.get(path, headers=headers)).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/facade/evaluate", "/$evaluate"])
+async def test_an_evaluation_is_run_for_a_caller_this_server_knows(
+    serving_project: FhirProject, deployment_tokens: None, path: str
+) -> None:
+    """An evaluation is work this process does for somebody, so it asks who."""
+    app = create_app(_settings(serving_project, ServeAuth.TOKEN, ServeAuthScope.WRITE))
+    body = {"source": "1 + 1", "language": "fhirpath"}
+
+    async with _client(app) as http:
+        assert (await http.post(path, json=body)).status_code == 401
+        assert (await http.post(path, json=body, headers={"Authorization": "Bearer first-token"})).status_code == 200
+
+
+async def test_the_write_scope_leaves_a_draft_open(serving_project: FhirProject, deployment_tokens: None) -> None:
+    """`$generate` drafts a response from a published form, which is the guide's own content."""
     app = create_app(_settings(serving_project, ServeAuth.TOKEN, ServeAuthScope.WRITE))
 
-    generated: httpx2.Response | None = None
-    evaluated: httpx2.Response | None = None
     async with _client(app) as http:
-        generated = await http.post("/Questionnaire/d2-pr-anc-visit-q/$generate")
-        evaluated = await http.post(
-            "/facade/evaluate",
-            json={"expression": "1 + 1", "language": "fhirpath", "context": {"kind": "inline", "resource": {}}},
-        )
-
-    assert generated is not None and evaluated is not None
-    assert generated.status_code != 401
-    assert evaluated.status_code != 401
+        assert (await http.post("/Questionnaire/d2-pr-anc-visit-q/$generate")).status_code != 401
 
 
-def test_the_guarded_set_under_write_is_the_create_route_and_the_one_that_names_the_caller() -> None:
-    """One route is state-changing; the other is the check itself, and the set is stated as data."""
+#: What `write` guards besides the create route and the address that names the caller.
+GUARDED_UNDER_WRITE = [
+    "/QuestionnaireResponse",
+    "/QuestionnaireResponse/{resource_id}",
+    "/spool",
+    "/delivery",
+    "/evaluate",
+    "/$evaluate",
+    "/cds-services",
+    "/cds-services/{service_id}",
+]
+
+
+def test_the_guarded_set_under_write_is_the_create_the_stored_submissions_and_the_evaluator() -> None:
+    """The set is stated as data, so an application mounting the routers itself reads the same one."""
     routers = serve_routers(auth=ServeAuth.TOKEN, auth_scope=ServeAuthScope.WRITE)
 
     assert [route.path for router in routers.guarded for route in router.routes if isinstance(route, APIRoute)] == [
         WHOAMI_PATH,
         "/QuestionnaireResponse",
+        *GUARDED_UNDER_WRITE,
     ]
 
 
@@ -449,7 +496,8 @@ def test_a_server_that_receives_nothing_still_answers_who_is_asking() -> None:
     routers = serve_routers(capture=False, auth=ServeAuth.TOKEN, auth_scope=ServeAuthScope.WRITE)
 
     assert [route.path for router in routers.guarded for route in router.routes if isinstance(route, APIRoute)] == [
-        WHOAMI_PATH
+        WHOAMI_PATH,
+        *GUARDED_UNDER_WRITE,
     ]
 
 
@@ -506,11 +554,20 @@ async def test_credentials_the_instance_refuses_are_refused_here() -> None:
     assert "401" in str(refused.value)
 
 
-async def test_an_unreachable_instance_refuses_rather_than_serves() -> None:
-    """This facade cannot say who is calling, and serving anyway would answer the question by giving up."""
+async def test_an_unreachable_instance_is_an_upstream_failure_and_not_a_refused_credential() -> None:
+    """Nobody looked at the credential, so the caller is not told it is wrong, and is not served either."""
     with respx.mock(base_url=INSTANCE_URL) as router:
         router.get("/api/me").mock(side_effect=httpx2.ConnectError("no route"))
-        with pytest.raises(auth_module.UnauthenticatedError):
+        with pytest.raises(UpstreamError):
+            await validate_with_dhis2(INSTANCE_URL, CALLER_BASIC)
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_an_instance_that_fails_the_check_has_not_refused_the_credential(status: int) -> None:
+    """A DHIS2 that is restarting answers 503, which says nothing about who is asking."""
+    with respx.mock(base_url=INSTANCE_URL) as router:
+        router.get("/api/me").mock(return_value=httpx.Response(status))
+        with pytest.raises(UpstreamError):
             await validate_with_dhis2(INSTANCE_URL, CALLER_BASIC)
 
 
@@ -586,7 +643,7 @@ async def test_two_callers_do_not_share_one_cached_identity(
         async with _client(app) as http:
             await http.post("/QuestionnaireResponse", content=body, headers={"Authorization": CALLER_BASIC})
             await http.post("/QuestionnaireResponse", content=body, headers={"Authorization": other})
-            listing = (await http.get("/facade/spool")).json()
+            listing = (await http.get("/facade/spool", headers={"Authorization": CALLER_BASIC})).json()
 
     assert sorted(row["submitted_by"] for row in listing["responses"] if row["submitted_by"]) == ["clerk", "nurse"]
 
@@ -604,7 +661,7 @@ async def test_the_validated_username_lands_on_the_receipt(
             headers={"Authorization": CALLER_BASIC},
         )
         assert created.status_code == 202
-        listing = (await http.get("/facade/spool")).json()
+        listing = (await http.get("/facade/spool", headers={"Authorization": CALLER_BASIC})).json()
 
     captured = [row for row in listing["responses"] if row["submitted_by"] is not None]
     assert [row["submitted_by"] for row in captured] == ["clerk"]
@@ -685,7 +742,7 @@ async def test_the_none_posture_serves_every_caller(
         created = await http.post("/QuestionnaireResponse", content=json.dumps(aggregate_response))
         assert created.status_code == 202
         assert (await http.get("/metadata")).status_code == 200
-        listing = (await http.get("/facade/spool")).json()
+        listing = (await http.get("/facade/spool", headers={"Authorization": CALLER_BASIC})).json()
 
     assert [row for row in listing["responses"] if row["submitted_by"] is not None] == []
 

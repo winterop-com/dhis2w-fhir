@@ -46,6 +46,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from dhis2w_fhir_engine.facade.api.routes.evaluate import evaluation_subject
+from dhis2w_fhir_engine.facade.api.routes.negotiation import require_json_body
 from dhis2w_fhir_engine.facade.evaluation import (
     DiagnosticKind,
     EvaluationContext,
@@ -55,8 +56,8 @@ from dhis2w_fhir_engine.facade.evaluation import (
     InlineResourceContext,
     RegisteredEntityContext,
     StoredResourceContext,
-    evaluate_source,
 )
+from dhis2w_fhir_engine.facade.evaluation_worker import evaluate_within_limits
 from dhis2w_fhir_engine.facade.refusals import FHIR_JSON_MEDIA_TYPE, BadOperationError, IssueCode
 from dhis2w_fhir_engine.r4.resources import (
     JsonResource,
@@ -93,6 +94,9 @@ RESOURCE_ID_PART = "resourceId"
 RESOURCE_PART = "resource"
 TRACKED_ENTITY_UID_PART = "trackedEntityUid"
 
+#: The largest whole number `valueInteger` states, which R4 holds to 32 bits. A larger one is a decimal.
+LARGEST_INTEGER = 2**31 - 1
+
 #: What one value of a define answering several is named, since only the define itself has a name.
 VALUE_PART = "value"
 
@@ -115,9 +119,12 @@ async def evaluate_operation(request: Request) -> Response:
     and walking an expression tree is blocking, CPU-bound work, and a facade doing it inline would
     stall every other request it is serving.
     """
+    require_json_body(request)
     asked = await _asked(request)
     subject = await evaluation_subject(request, asked.context)
-    outcome = await run_in_threadpool(evaluate_source, asked.language, asked.source, subject, asked.expression_name)
+    outcome = await run_in_threadpool(
+        evaluate_within_limits, asked.language, asked.source, subject, asked.expression_name
+    )
     return Response(
         content=evaluation_parameters(outcome).model_dump_json(exclude_none=True, by_alias=True),
         media_type=FHIR_JSON_MEDIA_TYPE,
@@ -304,7 +311,7 @@ def _parameters_for(name: str, value: JsonValue) -> list[ParametersParameter]:
     if isinstance(value, list):
         return [stated for item in value for stated in _parameters_for(name, item)]
     if isinstance(value, dict):
-        if "resourceType" in value:
+        if isinstance(value.get("resourceType"), str):
             return [ParametersParameter(name=name, resource=JsonResource.model_validate(value))]
         parts = [stated for key, item in value.items() for stated in _parameters_for(str(key), item)]
         return [ParametersParameter(name=name, part=parts)] if parts else []
@@ -316,6 +323,8 @@ def _primitive(name: str, value: bool | int | float | str) -> ParametersParamete
     if isinstance(value, bool):
         return ParametersParameter(name=name, valueBoolean=value)
     if isinstance(value, int):
+        if abs(value) > LARGEST_INTEGER:
+            return ParametersParameter(name=name, valueDecimal=value)
         return ParametersParameter(name=name, valueInteger=value)
     if isinstance(value, float):
         return ParametersParameter(name=name, valueDecimal=value)

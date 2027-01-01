@@ -361,3 +361,22 @@ def test_the_evaluator_is_a_function_a_caller_with_no_server_can_call() -> None:
     outcome = evaluate_source(EvaluationLanguage.FHIRPATH, "Patient.birthDate", PATIENT)
 
     assert outcome.results[0].values == ("1815-12-10",)
+
+
+@pytest.mark.parametrize(
+    ("source", "resource", "stated"),
+    [
+        ("2147483647 + 1", None, {"valueDecimal": 2147483648}),
+        ("$this", {"resourceType": 5}, {"name": "expression"}),
+    ],
+)
+async def test_the_operation_states_any_value_an_expression_answers(
+    client: httpx2.AsyncClient, source: str, resource: dict[str, Any] | None, stated: dict[str, Any]
+) -> None:
+    """A value R4 has no exact element for is stated in the nearest one rather than as a failure."""
+    context = None if resource is None else {"kind": "inline", "resource": resource}
+
+    answered = await client.post("/$evaluate", json={"language": "fhirpath", "source": source, "context": context})
+
+    assert answered.status_code == 200
+    assert stated.items() <= answered.json()["parameter"][0].items()

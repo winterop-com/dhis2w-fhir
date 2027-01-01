@@ -8,8 +8,8 @@ which means the first honest verdict on a credential arrives after somebody has 
 This address is that verdict, on its own, before anything is typed. The capture UI's sign-in panel is
 the first caller and every HTTP client is welcome to the same answer.
 
-IT CARRIES THE CHECK IN EVERY SCOPE, and that is the whole of what makes it useful. `write` guards
-one route and `all` guards all but `/metadata`; this one is guarded under both, because a route that
+IT CARRIES THE CHECK IN EVERY SCOPE, and that is the whole of what makes it useful. `write` leaves the
+published guide open and `all` guards all but `/metadata`; this one is guarded under both, because a route that
 answered "nobody" instead of refusing would turn a wrong password into a shrug. So the answer is
 either 200 naming a caller or the 401 `dhis2w_fhir_engine.facade.api.auth` refuses everything else with - the
 same OperationOutcome, the same `WWW-Authenticate` challenge, no second vocabulary to read.

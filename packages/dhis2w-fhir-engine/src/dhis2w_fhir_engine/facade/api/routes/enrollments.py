@@ -149,7 +149,7 @@ async def read_tracked_entity_enrollments(request: Request, tracked_entity_uid: 
         raise UpstreamError(
             f"the DHIS2 instance did not answer the tracked entity read: {upstream_refusal_text(error)}"
         ) from error
-    if entity is None:
+    if entity is None or not surface.serves_type(entity.trackedEntityType):
         raise NotFoundError(ENROLLMENTS_SURFACE_NAME, tracked_entity_uid)
     return TrackedEntityEnrollments(
         tracked_entity_uid=tracked_entity_uid,

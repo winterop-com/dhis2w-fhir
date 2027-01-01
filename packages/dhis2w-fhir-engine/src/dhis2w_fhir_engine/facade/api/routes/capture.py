@@ -42,6 +42,7 @@ from starlette.responses import JSONResponse, Response
 from dhis2w_fhir_engine.facade.api.auth import request_identity
 from dhis2w_fhir_engine.facade.api.passthrough import caller_reader
 from dhis2w_fhir_engine.facade.api.routes.context import delivery_state, serve_context
+from dhis2w_fhir_engine.facade.api.routes.negotiation import require_json_body
 from dhis2w_fhir_engine.facade.capability import QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE
 from dhis2w_fhir_engine.facade.capture.index import CaptureIndexCache
 from dhis2w_fhir_engine.facade.capture.naming import CaptureNaming
@@ -63,7 +64,6 @@ from dhis2w_fhir_engine.facade.refusals import (
     FHIR_JSON_MEDIA_TYPE,
     CaptureDisabledError,
     PackagePublishesNoFormsError,
-    UnsupportedMediaTypeError,
 )
 from dhis2w_fhir_engine.facade.status import ORGANISATION_UNIT_PACKAGE
 
@@ -72,15 +72,6 @@ from dhis2w_fhir_engine.facade.status import ORGANISATION_UNIT_PACKAGE
 #: form read - a capture, or a record read projecting one entity's events through the same forms -
 #: and filled in as questionnaires are met.
 CAPTURE_STATE_ATTRIBUTE = "capture"
-
-#: The JSON media types a capture body may be declared as. `application/fhir+json` is what FHIR
-#: asks for, `application/json` is what every generic HTTP client sends by default, and any other
-#: `+json` structured syntax still says the bytes are JSON. A body declared as anything else -
-#: XML, a form post, plain text - is refused with 415 before the bytes are read, because the
-#: declaration says the client is not sending what this endpoint parses. An absent Content-Type
-#: declares nothing and the body is read as the JSON it has to be either way.
-_JSON_MEDIA_TYPES = frozenset({FHIR_JSON_MEDIA_TYPE, "application/json"})
-_JSON_MEDIA_TYPE_SUFFIX = "+json"
 
 router = APIRouter()
 
@@ -131,7 +122,7 @@ class CaptureState(BaseModel):
 @router.post(f"/{QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE}")
 async def create_questionnaire_response(request: Request) -> Response:
     """Receive one QuestionnaireResponse: validate it against the served IG, store it, and say where it lives."""
-    _require_json_body(request)
+    require_json_body(request)
     context = serve_context(request)
     state = capture_state(request)
     try:
@@ -157,17 +148,6 @@ async def create_questionnaire_response(request: Request) -> Response:
         validated, submitted_by=None if identity is None else identity.username, caller=caller
     )
     return _answered(request, outcome, validated)
-
-
-def _require_json_body(request: Request) -> None:
-    """Refuse a body declared in a media type this endpoint does not parse, with 415 and an OperationOutcome."""
-    declared = request.headers.get("content-type")
-    if declared is None or not declared.strip():
-        return
-    media_type = declared.split(";", 1)[0].strip().lower()
-    if media_type in _JSON_MEDIA_TYPES or media_type.endswith(_JSON_MEDIA_TYPE_SUFFIX):
-        return
-    raise UnsupportedMediaTypeError(media_type)
 
 
 def capture_state(request: Request) -> CaptureState:

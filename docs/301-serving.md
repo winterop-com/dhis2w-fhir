@@ -265,8 +265,8 @@ arrived through - provenance for the DHIS2 access log, and never the username,
 which the caller's own header already carries.
 
 A register read that presents no credential is refused with a 401 rather than
-answered as the facade, even under `auth_scope = "write"`, which leaves reads
-unguarded otherwise: there is nobody to answer as. A read that presents one is
+answered as the facade, whichever `auth_scope` is in force: there is nobody to
+answer as. A read that presents one is
 answered, whichever scope is in force - the credential is checked on the spot,
 through the same brief cache the guarded addresses use.
 
@@ -395,13 +395,13 @@ key, never the audience, never the claim name.
 
 ### `auth_scope`
 
-**In plain words.** How much of the server the posture covers: submissions only,
-or everything.
+**In plain words.** How much of the server the posture covers: everything but the
+published guide, or everything.
 
 **When you would change it.** `all` is for a server whose published guide is
 itself not public - a project whose Questionnaires name programs and data
 elements you would rather not hand out. `write` is right whenever the guide is
-publishable and only the captures need a name against them.
+publishable and only people's data has to be kept from strangers.
 
 **Example.**
 
@@ -417,17 +417,14 @@ it can. The capture UI's own files stay open too - a sign-in page nobody can
 load is a sign-in page nobody can use.
 
 **Default:** `"write"` - **If you leave it out:** credentials are asked for on
-`POST /QuestionnaireResponse` and nowhere else. That is the one address this
-facade changes anything at; every other POST it serves writes nothing -
-`$generate` drafts a response from a published form, `/facade/evaluate` and `$evaluate`
-run an expression over what is served, and a CDS Hooks call answers cards.
+everything that takes or holds somebody's data - submitting a response, reading
+or searching the submitted ones, `/facade/spool`, `/facade/delivery`, and the
+register - and on the evaluator: `/facade/evaluate`, `$evaluate`, and the CDS
+Hooks service.
 
-Under [`auth = "dhis2"`](#auth) the register is the exception to that, and not
-by this key's doing: a read of it is answered under the caller's own DHIS2
-authorization, so it asks for credentials in either scope. The same holds under
-[`auth = "jwt"`](#jwt) with `forward_bearer` on. `write` still leaves every read
-of the *published guide* open - the Questionnaires, the code lists, `/metadata` -
-because those are the same documents for everybody.
+`write` leaves the *published guide* open - the Questionnaires, the code lists,
+`/metadata`, and the `$generate` and `$translate` operations over them - because
+those are the same documents for everybody.
 
 **If you get it wrong:** a value that is neither stops the run before anything
 starts.

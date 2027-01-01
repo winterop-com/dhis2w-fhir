@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
+from dhis2w_fhir_engine.facade.api.body_limit import REQUEST_BODY_BYTES
 from dhis2w_fhir_engine.facade.config import FhirProject
+from dhis2w_fhir_engine.facade.response_spool import ResponseLifecycle, ResponseSpool, StoredResponseEnvelope
 from dhis2w_fhir_engine.facade.settings import ServeSettings
 from dhis2w_fhir_serve.app import create_app
+from pydantic import BaseModel
 
 FHIR_JSON = "application/fhir+json"
 
@@ -173,12 +177,15 @@ async def test_every_json_spelling_of_the_content_type_is_accepted(
     assert created.status_code == 202
 
 
-async def test_a_body_declaring_no_content_type_is_read_as_the_json_it_has_to_be(
-    capture_client: httpx2.AsyncClient, aggregate_response: dict[str, Any]
+@pytest.mark.parametrize("path", ["/QuestionnaireResponse", "/$evaluate"])
+async def test_a_body_declaring_no_content_type_is_refused(
+    capture_client: httpx2.AsyncClient, aggregate_response: dict[str, Any], path: str
 ) -> None:
-    created = await capture_client.post("/QuestionnaireResponse", content=json.dumps(aggregate_response))
+    """A page on another site can send an undeclared body without asking this server first."""
+    refused = await capture_client.post(path, content=json.dumps(aggregate_response))
 
-    assert created.status_code == 202
+    assert refused.status_code == 415
+    assert refused.json()["resourceType"] == "OperationOutcome"
 
 
 async def test_a_bundle_is_refused_with_the_one_response_per_request_rule(
@@ -342,3 +349,43 @@ async def test_a_capture_at_the_guides_own_worked_example_is_refused(
     assert refused.status_code == 422
     diagnostics = refused.json()["issue"][0]["diagnostics"]
     assert "is a worked example of this guide, not a published organisation unit" in diagnostics
+
+
+class _Report(BaseModel):
+    """An import report of the smallest kind."""
+
+    status: str = "OK"
+
+
+async def test_reading_a_sidecar_as_a_receipt_answers_nothing_and_moves_nothing(
+    compiled_project: FhirProject, stored_responses: tuple[StoredResponseEnvelope, ...]
+) -> None:
+    """A receipt's report sits beside it under a name of its own, which is no receipt id."""
+    spool = ResponseSpool.at(compiled_project.project_root)
+    receipt = stored_responses[0]
+    spool.save_forwarded(receipt, _Report())
+    report = spool.directory_for(ResponseLifecycle.FORWARDED) / f"{receipt.response_id}.report.json"
+    app = create_app(ServeSettings(project_dir=compiled_project.project_root))
+
+    async with app.router.lifespan_context(app):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://serve.test") as http:
+            answered = await http.get(f"/QuestionnaireResponse/{receipt.response_id}.report")
+
+    assert answered.status_code == 404
+    assert report.is_file()
+
+
+async def test_a_body_past_the_limit_is_refused(capture_client: httpx2.AsyncClient) -> None:
+    """The bytes are counted as they arrive, so a body declaring no size is stopped as well."""
+
+    async def chunks() -> AsyncIterator[bytes]:
+        """More than the limit, a megabyte at a time."""
+        for _ in range(REQUEST_BODY_BYTES // (1024 * 1024) + 1):
+            yield b" " * 1024 * 1024
+
+    for path in ("/QuestionnaireResponse", "/$evaluate", "/facade/evaluate"):
+        refused = await capture_client.post(path, content=chunks(), headers={"Content-Type": "application/json"})
+
+        assert refused.status_code == 413
+        assert refused.json()["resourceType"] == "OperationOutcome"

@@ -53,7 +53,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from dhis2w_fhir_engine.facade.api.routes.context import serve_context
-from dhis2w_fhir_engine.facade.evaluation import DiagnosticKind, EvaluationLanguage, EvaluationOutcome, evaluate_source
+from dhis2w_fhir_engine.facade.evaluation import DiagnosticKind, EvaluationLanguage, EvaluationOutcome
+from dhis2w_fhir_engine.facade.evaluation_worker import evaluate_within_limits
 from dhis2w_fhir_engine.facade.refusals import BadOperationError, NotFoundError
 
 if TYPE_CHECKING:
@@ -216,7 +217,7 @@ async def invoke_service(request: Request, service_id: str, invocation: CdsHookR
     context = serve_context(request)
     source = _library_source(invocation.context, context.store)
     outcome = await run_in_threadpool(
-        evaluate_source,
+        evaluate_within_limits,
         EvaluationLanguage.CQL,
         source,
         _prefetched_bundle(invocation),

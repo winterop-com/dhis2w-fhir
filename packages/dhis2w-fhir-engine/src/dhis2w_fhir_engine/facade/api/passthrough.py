@@ -247,6 +247,9 @@ async def register_reader(request: Request) -> RegisterReader | None:
             raise RegisterNotForwardableError
         return await caller_reader(request)
     if settings.auth is not ServeAuth.DHIS2:
+        # An embedding application's own dependency stands in for the check here, and says so in the settings.
+        if settings.auth is ServeAuth.TOKEN and settings.authentication_statement is None:
+            await require_authenticated(request)
         return runtime_connection
     return await caller_reader(request)
 
@@ -259,7 +262,7 @@ async def caller_reader(request: Request) -> CallerCredentialReader:
     back to the runtime's client: falling back would answer an anonymous caller with the facade
     profile's rights, which is exactly the read these postures exist to stop.
 
-    `[serve] auth_scope = "write"` leaves reads unguarded, so a register read can be the first thing
+    `[serve] auth_scope = "write"` leaves the read router unguarded, so a register read can be the first thing
     on a request that has established nobody. It establishes them here, through the same check the
     guarded routes use - and the same brief cache, where the posture has one - rather than refusing a
     caller who presented perfectly good credentials on an address that had not been told to look at

@@ -17,10 +17,12 @@
  * THE HISTORY IS THIS BROWSER'S AND NOTHING ELSE'S. It lives in `localStorage`, holds the last
  * `HISTORY_LIMIT` requests, and every read and write of it is guarded - a private window, a browser
  * with site data switched off, and a quota that filled up are all states in which the page still has
- * to work, with no history rather than with an exception.
+ * to work, with no history rather than with an exception. Where people sign in it is kept in the page
+ * and not in storage, and goes with the person who sent it.
  */
 
 import { FHIR_JSON_MEDIA_TYPE } from '@/lib/api'
+import { authSnapshot } from '@/lib/auth'
 import { declaredOperations, type CapabilityStatement } from '@/lib/fhir'
 
 /** The two methods this facade answers, which is what the picker offers and nothing more. */
@@ -211,8 +213,19 @@ export const HISTORY_LIMIT = 20
 /** Where the sent requests are kept - this browser's own storage, and nowhere on the server. */
 export const HISTORY_STORAGE_KEY = 'playground-history'
 
-/** What this browser has sent, newest first, or nothing at all when storage is blocked or empty. */
+/** What a signed-in person has sent, for as long as this page is theirs. */
+let signedInHistory: { session: number; sent: SentRequest[] } = { session: 0, sent: [] }
+
+/**
+ * What this browser has sent, newest first, or nothing at all when storage is blocked or empty.
+ *
+ * Where people sign in, the requests are kept in this page alone and go with the person who sent
+ * them: a request carries the identifiers it asked about, and the next person at this browser is
+ * somebody else.
+ */
 export function readHistory(): SentRequest[] {
+    const auth = authSnapshot()
+    if (auth.authorization !== null) return signedInHistory.session === auth.session ? signedInHistory.sent : []
     try {
         const kept: unknown = JSON.parse(window.localStorage.getItem(HISTORY_STORAGE_KEY) ?? '[]')
         if (!Array.isArray(kept)) return []
@@ -225,6 +238,11 @@ export function readHistory(): SentRequest[] {
 /** Remember one sent request, newest first, dropping whatever falls off the end. */
 export function rememberSent(history: SentRequest[], sent: SentRequest): SentRequest[] {
     const next = [sent, ...history].slice(0, HISTORY_LIMIT)
+    const auth = authSnapshot()
+    if (auth.authorization !== null) {
+        signedInHistory = { session: auth.session, sent: next }
+        return next
+    }
     try {
         window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next))
     } catch {

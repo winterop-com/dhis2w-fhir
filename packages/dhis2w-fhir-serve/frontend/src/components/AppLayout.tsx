@@ -641,10 +641,17 @@ export function AppLayout({ children }: { children: ReactNode }) {
                                 the posture cannot reach the server, this says so in the place the page
                                 would have been - a word in the corner is not an answer to a screen that
                                 never fills. */}
-                            {asking && auth.posture !== null && auth.posture !== 'none' ? (
+                            {asking && auth.posture !== null && auth.posture !== 'none' && (
                                 <SignInPanel posture={auth.posture} issuer={auth.issuer} refused={auth.refused} />
-                            ) : auth.posture !== null ? (
-                                children
+                            )}
+                            {/* A page holding unsaved work stays mounted behind the prompt, and is shown
+                                again to the person it belongs to. Anybody else gets a page of their own. */}
+                            {auth.posture !== null ? (
+                                (!asking || auth.resumes !== null) && (
+                                    <div key={auth.session} className={asking ? 'hidden' : 'contents'}>
+                                        {children}
+                                    </div>
+                                )
                             ) : (
                                 <PageState
                                     loading={reachability !== 'unreachable'}
