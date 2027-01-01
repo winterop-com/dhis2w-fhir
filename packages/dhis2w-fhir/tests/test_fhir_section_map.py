@@ -115,7 +115,7 @@ def test_the_artifact_lands_in_the_concept_map_directory_under_its_own_prefix() 
     artifacts = build_section_concept_map_artifacts(_MAPPING, _CONFIG, _CANONICAL, ig_status="draft")
 
     assert [artifact.relative_path for artifact in artifacts] == ["concept-maps/ConceptMap-d2-section-cm.json"]
-    assert section_map_file_prefix(_CONFIG) == "ConceptMap-d2-section"
+    assert section_map_file_prefix(_CONFIG) == "ConceptMap-d2-section-cm."
 
 
 def test_the_naming_tokens_rename_the_map_the_way_they_rename_every_other_artifact() -> None:

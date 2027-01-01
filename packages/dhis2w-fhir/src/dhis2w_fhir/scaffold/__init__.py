@@ -10,6 +10,7 @@ from dhis2w_fhir_engine.facade.status import ORGANISATION_UNIT_PACKAGE
 from jinja2 import Environment, PackageLoader, StrictUndefined, select_autoescape
 
 from dhis2w_fhir.scaffold.project_templates import ProjectTemplate, build_template_files, template_selection
+from dhis2w_fhir.scaffold.scalars import quoted_string, yaml_scalar
 from dhis2w_fhir.scaffold.schemas import InitOptions, ScaffoldFile, normalize_project_name
 
 __all__ = [
@@ -106,6 +107,8 @@ _ENVIRONMENT = Environment(
     trim_blocks=True,
     lstrip_blocks=True,
 )
+_ENVIRONMENT.filters["toml_string"] = quoted_string
+_ENVIRONMENT.filters["yaml_scalar"] = yaml_scalar
 
 
 def build_scaffold_files(

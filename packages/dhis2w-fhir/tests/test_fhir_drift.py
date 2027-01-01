@@ -50,6 +50,7 @@ from dhis2w_fhir.drift import (
 )
 from dhis2w_fhir.service import GenerationProfile
 from dhis2w_fhir_engine.facade.config import load_project
+from dhis2w_fhir_engine.facade.resources.questionnaires.schemas import FormKind
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -178,7 +179,9 @@ def published_project(tmp_path: Path) -> Path:
     )
     _write(
         compiled / "Questionnaire-PsAAAAAAAA1.json",
-        _questionnaire("PsAAAAAAAA1", "tracker-event", "program-stage", "Birth", {"DeAAAAAAAA2": "Apgar Score"}),
+        _questionnaire(
+            "PsAAAAAAAA1", "tracker-event", "program-stage", "Child Programme - Birth", {"DeAAAAAAAA2": "Apgar Score"}
+        ),
     )
     _write(
         compiled / "Questionnaire-TetAAAAAAA1.json",
@@ -278,6 +281,7 @@ def _mock_instance(
                     {
                         "id": "PsAAAAAAAA1",
                         "name": "Birth",
+                        "program": {"id": "PrAAAAAAAA1", "name": "Child Programme"},
                         "programStageDataElements": [
                             {"dataElement": element}
                             for element in (
@@ -785,3 +789,25 @@ async def test_the_phase_skips_when_the_project_was_generated_but_never_compiled
     phase = next(entry for entry in report.phases if entry.phase is DoctorPhase.DRIFT)
     assert phase.outcome is DoctorOutcome.SKIPPED
     assert "make sushi" in (phase.reason or "")
+
+
+@pytest.mark.parametrize(
+    ("kind", "title", "instance_name", "subject"),
+    [
+        ("aggregate", "Child Health", "Child Health (new)", DriftSubject.DATA_SET),
+        ("tracker-event", "Child Programme - Birth", "Child Programme - Delivery", DriftSubject.TRACKER_PROGRAM_STAGE),
+    ],
+)
+def test_a_renamed_form_is_drift_about_the_form(
+    kind: FormKind, title: str, instance_name: str, subject: DriftSubject
+) -> None:
+    """The title a form publishes is its DHIS2 name, so a rename on the instance dates the guide."""
+    published = PublishedForm(resource_id="Fo1", kind=kind, uid="Fo1", title=title)
+
+    findings = compare_form(published, InstanceForm(uid="Fo1", name=instance_name), frozenset())
+
+    assert [(finding.subject, finding.kind, finding.uid) for finding in findings] == [
+        (subject, DriftKind.RENAMED, "Fo1")
+    ]
+    assert findings[0].published_name == title
+    assert findings[0].instance_name == instance_name

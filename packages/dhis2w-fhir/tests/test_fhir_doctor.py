@@ -63,6 +63,7 @@ from dhis2w_fhir_engine.facade.conversion.schemas import (
     ConversionRefusalCategory,
     ConversionTargetKind,
 )
+from dhis2w_fhir_engine.facade.errors import FhirUserError
 from dhis2w_fhir_engine.facade.forward import ForwardOutcome, ForwardOutcomeKind, ForwardReport
 from dhis2w_fhir_engine.facade.forward_records import ForwardImportIssue, ForwardImportOutcome
 from dhis2w_fhir_engine.facade.notes import GenerateNote, GenerateNoteCategory
@@ -1143,3 +1144,29 @@ async def test_a_run_reads_through_the_client_the_caller_already_holds(
 def _connections() -> int:
     """How many DHIS2 connections this test has paid for - every `open_client` reads `/api/system/info` once."""
     return sum(1 for call in respx.calls if call.request.url.path == "/api/system/info")
+
+
+async def test_a_workspace_holding_somebody_elses_files_is_refused_untouched(tmp_path: Path) -> None:
+    """Doctor owns every file of its workspace, so a guide named as one is refused before anything is written."""
+    guide = tmp_path / "guide"
+    guide.mkdir()
+    (guide / "fhir.toml").write_text("# mine\n", encoding="utf-8")
+
+    with pytest.raises(FhirUserError, match="already holds files doctor did not write"):
+        await run_doctor(_profile(), DoctorOptions(workspace=guide))
+
+    assert [path.name for path in guide.iterdir()] == ["fhir.toml"]
+    assert (guide / "fhir.toml").read_text(encoding="utf-8") == "# mine\n"
+
+
+@respx.mock
+async def test_a_second_run_works_in_the_workspace_of_the_first(tmp_path: Path) -> None:
+    """The workspace doctor made is one it recognises, whatever the first run left in it."""
+    respx.get(f"{_BASE_URL}/api/system/info").mock(return_value=httpx.Response(401, json={"message": "Unauthorized"}))
+    options = DoctorOptions(workspace=tmp_path / "workspace")
+
+    await run_doctor(_profile(), options)
+    (tmp_path / "workspace" / "fhir.toml").write_text("", encoding="utf-8")
+    report = await run_doctor(_profile(), options)
+
+    assert report.workspace == (tmp_path / "workspace").resolve()

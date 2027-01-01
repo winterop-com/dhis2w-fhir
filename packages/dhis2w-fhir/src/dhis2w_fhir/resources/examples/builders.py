@@ -613,6 +613,7 @@ def build_synthetic_responses(
     organisation_unit_uid: str,
     today: datetime.date,
     *,
+    event_reference_date: datetime.date | None = None,
     placements: dict[str, SyntheticPlacement] | None = None,
     registration_program_uids: frozenset[str] = frozenset(),
     salt: str = "",
@@ -622,7 +623,9 @@ def build_synthetic_responses(
 
     The seed is the leading 64 bits of `sha256("<targetUid>:<n>")`, so the values are stable
     across runs, machines, and interpreter restarts - unlike Python's salted `hash`. Only the
-    period-anchored values move, because the newest completed period moves with the calendar.
+    dates move with the calendar: a period form reports the newest period completed by `today`, and
+    an event or a registration falls in the thirty days before `event_reference_date`, which is
+    `today` unless the caller pins it - as the published examples do, so a regenerate moves nothing.
 
     `organisation_unit_uid` is the unit a response is captured at when the caller names no
     placement for its target, which is the examples path: an IG example is subject to the
@@ -675,6 +678,7 @@ def build_synthetic_responses(
                     ordinal,
                     _drawn_capture(source, placement, ordinal, organisation_unit_uid, salt),
                     today,
+                    event_reference_date or today,
                     unanswerable,
                     indistinct,
                     unsatisfiable,
@@ -759,6 +763,7 @@ def _synthetic_response(
     ordinal: int,
     capture: SyntheticCapture,
     today: datetime.date,
+    event_reference_date: datetime.date,
     unanswerable: list[str],
     indistinct: list[str],
     unsatisfiable: list[str],
@@ -785,7 +790,7 @@ def _synthetic_response(
     organisation_unit_uid = capture.organisation_unit_uid
     generator = random.Random(derived_seed(source.uid, ordinal, salt))  # noqa: S311 - illustrative values, not a secret
     period = synthetic_period(source, today)
-    window = _SyntheticWindow.of_period(period) if period is not None else _SyntheticWindow.recent(today)
+    window = _SyntheticWindow.of_period(period) if period is not None else _SyntheticWindow.recent(event_reference_date)
     instance_id = f"{source.uid}-example-{ordinal}"
     authored: str | None = None
     if source.kind != "aggregate":

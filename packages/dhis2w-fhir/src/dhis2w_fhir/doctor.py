@@ -63,6 +63,7 @@ from dhis2w_fhir_engine.facade.config import (
     write_fhir_config,
 )
 from dhis2w_fhir_engine.facade.conversion.artifacts import CompiledArtifactReadError, CompiledIgMissingError
+from dhis2w_fhir_engine.facade.errors import FhirUserError
 from dhis2w_fhir_engine.facade.foundation.response_profiles import CAPTURE_SERVER_READ_RESOURCE_TYPES
 from dhis2w_fhir_engine.facade.hostile_names import project_gate
 from dhis2w_fhir_engine.facade.names import code_or_uid, flatten_whitespace, pascal
@@ -195,6 +196,9 @@ _PROBE_PUBLISHER = "d2w fhir doctor"
 
 #: The prefix the auto-cleaned workspace directory is minted under.
 _WORKSPACE_PREFIX = "d2w-fhir-doctor-"
+
+#: The file a stated workspace is known by, which is what lets a second run work where the first one did.
+_WORKSPACE_MARKER = ".d2w-fhir-doctor"
 
 #: The docker image the scaffold's `make setup` builds and `make sushi` runs the compiler out of.
 #: Doctor runs it when it is already there and never builds it: pulling a JVM and a node toolchain
@@ -1294,10 +1298,24 @@ class _CompilerRun(BaseModel):
 
 
 def _resolve_workspace(options: DoctorOptions) -> Path:
-    """Where the throwaway project is written: the stated directory, or a fresh temporary one."""
+    """Where the throwaway project is written: the stated directory, or a fresh temporary one.
+
+    Doctor scaffolds, generates and sweeps in its workspace as the owner of every file in it, so a
+    stated directory has to be one nobody else wrote: it is empty, or it carries the marker an
+    earlier doctor run left there. Anything else - a guide above all - is refused before a byte moves.
+    """
     if options.workspace is not None:
-        options.workspace.mkdir(parents=True, exist_ok=True)
-        return options.workspace.resolve()
+        workspace = options.workspace.resolve()
+        marker = workspace / _WORKSPACE_MARKER
+        if workspace.is_dir() and any(workspace.iterdir()) and not marker.is_file():
+            raise FhirUserError(
+                f"{workspace} already holds files doctor did not write. Doctor generates a throwaway project into "
+                "its workspace and deletes what that project does not produce, so name a new or empty directory "
+                "for --workspace, or the workspace of an earlier doctor run."
+            )
+        workspace.mkdir(parents=True, exist_ok=True)
+        marker.write_text("The workspace of a `d2w fhir doctor` run, which rewrites it.\n", encoding="utf-8")
+        return workspace
     return Path(tempfile.mkdtemp(prefix=_WORKSPACE_PREFIX)).resolve()
 
 

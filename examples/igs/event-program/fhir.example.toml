@@ -124,7 +124,7 @@ tracked_entity_type = "TET"         # the person-only registration form -> 301-g
 [generate.examples]
 # Example filled-in responses per form: 0 turns them off, 10 is the ceiling. -> 301-what-goes-in#per_target
 per_target = 1
-# "synthetic" invents the values; "instance" copies real ones - demo servers only. -> 301-what-goes-in#examples-source
+# "synthetic" invents the values; "instance" copies real ones, people included - demo servers only. -> 301-what-goes-in#examples-source
 source = "synthetic"
 
 [generate.organisation_units]

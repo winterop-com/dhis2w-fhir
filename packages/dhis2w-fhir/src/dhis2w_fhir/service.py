@@ -65,6 +65,7 @@ from dhis2w_fhir_engine.facade.live_inputs import (
     _OPTION_SET_FIELDS,
     _TRACKER_PROGRAM_TYPE,
     GeometryTally,
+    LiveIgInputs,
     _bound_option_sets,
     _category_selected,
     _ContainerAssignment,
@@ -110,6 +111,8 @@ from dhis2w_fhir_engine.facade.registry_package import (
 )
 from dhis2w_fhir_engine.facade.resources.attribute_combos.builders import (
     attribute_combo_concept_map_file_prefix,
+    attribute_combo_identities,
+    attribute_combo_sources,
     build_attribute_combo_artifacts,
     build_attribute_combo_concept_map_artifacts,
     build_attribute_combo_identifier_artifacts,
@@ -131,6 +134,7 @@ from dhis2w_fhir_engine.facade.resources.categories.builders import (
     build_category_concept_map_artifacts,
     build_category_identifier_artifacts,
     category_concept_map_file_prefix,
+    category_identities,
 )
 from dhis2w_fhir_engine.facade.resources.categories.decomposition import build_category_decomposition
 from dhis2w_fhir_engine.facade.resources.categories.schemas import CategoryIn
@@ -240,7 +244,7 @@ from dhis2w_fhir.resources.pages.builders import (
     build_page_artifacts,
     build_registry_page_artifacts,
 )
-from dhis2w_fhir.resources.pages.schemas import PagesIn
+from dhis2w_fhir.resources.pages.schemas import PERIOD_EXAMPLE_REFERENCE_DATE, PagesIn
 from dhis2w_fhir.resources.questionnaires.builders import (
     QUESTIONNAIRE_DIRECTORIES,
     build_questionnaire_artifacts,
@@ -294,6 +298,9 @@ _EXAMPLE_TRACKER_EVENT_FIELDS = "event,orgUnit,occurredAt,status,enrollment,trac
 
 #: How many candidate periods the data-value discovery tries before giving a data set up.
 _EXAMPLE_PERIOD_ATTEMPTS = 6
+
+#: How many recent events or people one instance-sourced target reads to find its examples among.
+_EXAMPLE_RECORD_PAGE_SIZE = 50
 
 #: The tracked-entity projection one registration example is built from: the person's identity and
 #: attribute values, plus the enrollments that registered them - one example response per enrollment.
@@ -607,6 +614,57 @@ def _refuse_build_aborting_form_objects(sources: Sequence[QuestionnaireSourceIn]
     """
     _refuse_build_aborting_objects([_coded_source(source) for source in sources])
     _refuse_build_aborting_question_names(sources)
+
+
+def _coded_option_sets(option_sets: Sequence[OptionSetIn]) -> list[_CodedObject]:
+    """The option sets as the code gate reads them."""
+    return [
+        _CodedObject(resource_type="optionSets", uid=option_set.uid, name=option_set.name, code=option_set.code)
+        for option_set in option_sets
+    ]
+
+
+def _coded_categories(categories: Sequence[CategoryIn]) -> list[_CodedObject]:
+    """The categories as the code gate reads them."""
+    return [
+        _CodedObject(resource_type="categories", uid=category.uid, name=category.name, code=category.code)
+        for category in categories
+    ]
+
+
+def _coded_organisation_units(organisation_units: Sequence[OrganisationUnitIn]) -> list[_CodedObject]:
+    """The organisation units as the code gate reads them."""
+    return [
+        _CodedObject(
+            resource_type="organisationUnits",
+            uid=organisation_unit.uid,
+            name=organisation_unit.name,
+            code=organisation_unit.code,
+        )
+        for organisation_unit in organisation_units
+    ]
+
+
+def _refuse_unpublishable_inputs(inputs: LiveIgInputs, config: GenerateConfig) -> None:
+    """Refuse a whole run on everything any of its targets would refuse, before the first of them writes.
+
+    Each target keeps the gate its own command needs. A full run writes seven targets in turn, so a name
+    only the fourth refuses would otherwise leave three written and the compiled guide removed. The
+    category and attribute-combo identities are resolved for the same reason: under
+    `[generate.naming] source = "code"` an unusable code is refused where its stem is assigned.
+    """
+    category_identities(inputs.categories, config)
+    attribute_combo_identities(attribute_combo_sources(inputs.sources), config)
+    _refuse_build_aborting_objects(
+        [
+            *_coded_option_sets(inputs.option_sets),
+            *_coded_categories(inputs.categories),
+            *_coded_organisation_units(inputs.organisation_units),
+        ]
+    )
+    _refuse_build_aborting_member_names(inputs.option_sets)
+    _refuse_build_aborting_member_names(inputs.categories)
+    _refuse_build_aborting_form_objects(inputs.sources)
 
 
 @asynccontextmanager
@@ -1378,12 +1436,7 @@ def _emit_option_sets(
         "option sets",
         f"writing ig/input/resources/{TERMINOLOGY_DIRECTORY} and ig/input/resources/{CONCEPT_MAP_DIRECTORY}",
     )
-    _refuse_build_aborting_objects(
-        [
-            _CodedObject(resource_type="optionSets", uid=option_set.uid, name=option_set.name, code=option_set.code)
-            for option_set in option_sets
-        ]
-    )
+    _refuse_build_aborting_objects(_coded_option_sets(option_sets))
     _refuse_build_aborting_member_names(option_sets)
     # One identity plan for the three artifacts of every set, so the CodeSystem, the ValueSet and
     # the ConceptMap of one option set publish under the one stem the naming source resolved.
@@ -1418,6 +1471,7 @@ def _emit_option_sets(
         CONCEPT_MAP_DIRECTORY,
         concept_maps,
         owned_prefix=option_set_concept_map_file_prefix(project.config.generate),
+        owned_identifier="option-set",
     )
     # The target writes JSON, so it also owns keeping its FSH directory empty of generated files: a
     # project whose terminology was written as FSH would otherwise hold both shapes, and SUSHI refuses
@@ -1483,12 +1537,7 @@ def _emit_categories(
         "categories",
         f"writing ig/input/resources/{CATEGORY_DIRECTORY} and ig/input/resources/{CONCEPT_MAP_DIRECTORY}",
     )
-    _refuse_build_aborting_objects(
-        [
-            _CodedObject(resource_type="categories", uid=category.uid, name=category.name, code=category.code)
-            for category in categories
-        ]
-    )
+    _refuse_build_aborting_objects(_coded_categories(categories))
     _refuse_build_aborting_member_names(categories)
     build = build_category_artifacts(
         categories,
@@ -1515,6 +1564,7 @@ def _emit_categories(
         CONCEPT_MAP_DIRECTORY,
         concept_maps,
         owned_prefix=category_concept_map_file_prefix(project.config.generate),
+        owned_identifier="category",
     )
     report = GenerateReport(
         project_root=project.project_root,
@@ -1691,6 +1741,7 @@ def _emit_questionnaires(
             CONCEPT_MAP_DIRECTORY,
             concept_maps,
             owned_prefix=attribute_combo_concept_map_file_prefix(generate),
+            owned_identifier="category-combo",
         ),
         # The identity map rides this target because the vocabulary it maps out of is this target's:
         # its source is one tracked entity attribute's value namespace, and `D2TEA_CS` is what
@@ -1943,12 +1994,7 @@ async def _emit_examples(
     """
     progress.step("examples", f"writing ig/input/fsh/{EXAMPLES_DIRECTORY}")
     _refuse_build_aborting_form_objects(sources)
-    _refuse_build_aborting_objects(
-        [
-            _CodedObject(resource_type="optionSets", uid=option_set.uid, name=option_set.name, code=option_set.code)
-            for option_set in option_sets
-        ]
-    )
+    _refuse_build_aborting_objects(_coded_option_sets(option_sets))
     _refuse_build_aborting_member_names(option_sets)
     artifacts: list[FshArtifact] = []
     example_count = 0
@@ -2023,8 +2069,9 @@ async def generate_load_set(
     differ. An IG publishes one example per form because more stop illustrating; a load set wants
     as many as a POST loop can chew through, so it is not bounded the way `[generate.examples]` is.
 
-    The values are seeded from the target UID and the ordinal, so a rerun over unchanged metadata
-    writes byte-identical files and reports every one of them unchanged. `output_directory`
+    The values are seeded from the target UID and the ordinal, so a rerun on the same day over
+    unchanged metadata writes byte-identical files and reports every one of them unchanged. The dates
+    are recent ones, because DHIS2 may refuse a capture older than its expiry days. `output_directory`
     relocates the corpus off the project root, which is what a caller writing into a scratch
     directory passes.
 
@@ -2225,7 +2272,7 @@ async def _example_responses(
     may file a capture under. An index resolving none leaves the combo drawn from the whole
     vocabulary the form declares.
     """
-    today = datetime.now(tz=UTC).date()
+    reference_date = _example_reference_date()
     if root_organisation_unit_uid is None:
         notes.append(
             generate_note(
@@ -2245,7 +2292,13 @@ async def _example_responses(
             )
             return []
         return await _fetch_instance_responses(
-            client, sources, selection.per_target, root_organisation_unit_uid, notes, progress
+            client,
+            sources,
+            selection.per_target,
+            root_organisation_unit_uid,
+            published_organisation_unit_uids,
+            notes,
+            progress,
         )
     index = assignments if assignments is not None else await fetch_assignment_index(client, sources)
     plan = _plan_example_placements(
@@ -2254,7 +2307,7 @@ async def _example_responses(
         published_organisation_unit_uids,
         root_organisation_unit_uid,
         UsableAttributeOptionCombos.of(restrictions),
-        today,
+        reference_date,
     )
     notes.extend(plan.notes)
     if not plan.sources:
@@ -2264,13 +2317,24 @@ async def _example_responses(
         option_sets,
         selection.per_target,
         root_organisation_unit_uid,
-        today,
+        reference_date,
+        event_reference_date=PERIOD_EXAMPLE_REFERENCE_DATE,
         placements=plan.placements,
         registration_program_uids=plan.registration_program_uids,
         option_concept_codes=option_concept_code_index(option_sets, config),
     )
     notes.extend(synthetic.notes)
     return synthetic.responses
+
+
+def _example_reference_date() -> date:
+    """The day a published example's reporting period is read from: the first of the current month.
+
+    A published example reports the newest period completed by then, so a daily or weekly form's
+    example moves once a month rather than on every run, and the attribute option combo it is keyed to
+    is still one DHIS2 takes captures under.
+    """
+    return datetime.now(tz=UTC).date().replace(day=1)
 
 
 class _ExamplePlan(BaseModel):
@@ -2305,7 +2369,7 @@ def _plan_example_placements(
     it is placed the way a capture has to be: the registry root where every rule admits it, and
     otherwise the first organisation unit by UID that they do, so a rerun places it identically.
 
-    `today` is what decides the period, because the example's period is decided before its combo is:
+    `today` decides the period, because the example's period is decided before its combo is:
     an aggregate example reports for the newest completed period of its own form's period type, and
     that is the period its combo has to be open for.
 
@@ -2449,10 +2513,14 @@ async def _fetch_instance_responses(
     sources: list[QuestionnaireSourceIn],
     per_target: int,
     root_uid: str,
+    published_organisation_unit_uids: frozenset[str],
     notes: list[GenerateNote],
     progress: StepAnnouncer,
 ) -> list[ExampleResponseIn]:
     """Read example responses off the instance: data value sets for data sets, tracker events for programs.
+
+    Only a record of an organisation unit the guide publishes a Location for becomes an example, since
+    every example is a reference to one. An empty `published_organisation_unit_uids` narrows nothing.
 
     Each target announces itself by name on the reporter's transient caption before it is read:
     a data set walks back through its recent periods, so a single target can hold the run for
@@ -2461,14 +2529,26 @@ async def _fetch_instance_responses(
     today = datetime.now(tz=UTC).date()
     responses: list[ExampleResponseIn] = []
     empty_targets: list[str] = []
+    unpublished = _UnpublishedRecordTally()
+    people_targets: list[str] = []
     for index, source in enumerate(sorted(sources, key=lambda item: (item.name, item.uid)), start=1):
         progress.tick(f"example responses: {source.name} ({index}/{len(sources)})")
         if source.kind == "aggregate":
-            found = await _fetch_data_value_responses(client, source, per_target, root_uid, today)
+            found = await _fetch_data_value_responses(
+                client, source, per_target, root_uid, today, published_organisation_unit_uids, unpublished
+            )
         elif source.kind == "tracker":
-            found = await _fetch_registration_responses(client, source, per_target)
+            found = unpublished.published(
+                await _fetch_registration_responses(client, source, _example_page_size(per_target)),
+                published_organisation_unit_uids,
+            )[:per_target]
+            if found:
+                people_targets.append(f"{source.name} ({source.uid})")
         else:
-            found = await _fetch_event_responses(client, source, per_target)
+            found = unpublished.published(
+                await _fetch_event_responses(client, source, _example_page_size(per_target)),
+                published_organisation_unit_uids,
+            )[:per_target]
         if not found:
             empty_targets.append(f"{source.name} ({source.uid})")
         responses.extend(found)
@@ -2480,7 +2560,48 @@ async def _fetch_instance_responses(
                 empty_targets,
             )
         )
+    if unpublished.organisation_unit_uids:
+        notes.append(
+            aggregate_generate_note(
+                GenerateNoteCategory.SELECTION_GAP,
+                f"records of {len(unpublished.organisation_unit_uids)} organisation units the guide publishes no "
+                "Location for were passed over as examples",
+                sorted(unpublished.organisation_unit_uids),
+            )
+        )
+    if people_targets:
+        notes.append(
+            aggregate_generate_note(
+                GenerateNoteCategory.PERSONAL_DATA,
+                f"the examples of {len(people_targets)} registration forms are real people read off the instance, "
+                "attribute values and DHIS2 identifiers included; publish them from a demo or training server only, "
+                'or set source = "synthetic" under [generate.examples]',
+                people_targets,
+            )
+        )
     return responses
+
+
+class _UnpublishedRecordTally(BaseModel):
+    """The organisation units whose records were passed over because the guide publishes no Location for them."""
+
+    organisation_unit_uids: set[str] = Field(default_factory=set)
+
+    def admits(self, organisation_unit_uid: str, published: frozenset[str]) -> bool:
+        """Whether an example may name this unit, counting the unit when it may not."""
+        if not published or organisation_unit_uid in published:
+            return True
+        self.organisation_unit_uids.add(organisation_unit_uid)
+        return False
+
+    def published(self, responses: list[ExampleResponseIn], published: frozenset[str]) -> list[ExampleResponseIn]:
+        """The responses whose organisation unit an example may name, in the order they came."""
+        return [response for response in responses if self.admits(response.organisation_unit_uid, published)]
+
+
+def _example_page_size(per_target: int) -> int:
+    """How many recent records one read asks for, leaving room for the ones no example can be made of."""
+    return max(per_target, _EXAMPLE_RECORD_PAGE_SIZE)
 
 
 async def _fetch_data_value_responses(
@@ -2489,16 +2610,25 @@ async def _fetch_data_value_responses(
     per_target: int,
     root_uid: str,
     today: date,
+    published_organisation_unit_uids: frozenset[str],
+    unpublished: _UnpublishedRecordTally,
 ) -> list[ExampleResponseIn]:
-    """Walk back through the data set's completed periods until one answers with data values."""
+    """Walk back through the data set's completed periods until one answers for a published organisation unit."""
     for iso in recent_periods(source.period_type or "", _EXAMPLE_PERIOD_ATTEMPTS, today):
         raw = await client.get_raw(
             "/api/dataValueSets",
             params={"dataSet": source.uid, "orgUnit": root_uid, "children": "true", "period": iso},
         )
-        groups = _example_groups(DataValueSet.model_validate(raw), iso)
+        groups = [
+            group
+            for group in _example_groups(DataValueSet.model_validate(raw), iso)
+            if unpublished.admits(group.organisation_unit_uid, published_organisation_unit_uids)
+        ]
         if groups:
-            return [_data_value_response(group, source.uid) for group in groups[:per_target]]
+            groups = groups[:per_target]
+            shares_a_unit = len({group.organisation_unit_uid for group in groups}) < len(groups)
+            names_combo = shares_a_unit or _declares_attribute_option_combos(source)
+            return [_data_value_response(group, source.uid, names_combo=names_combo) for group in groups]
     return []
 
 
@@ -2516,19 +2646,24 @@ def _example_groups(data_value_set: DataValueSet, requested_iso: str) -> list[Re
     return sorted(reportable, key=lambda group: (-len(group.values), group.organisation_unit_uid))
 
 
-def _data_value_response(group: ReportedForm, data_set_uid: str) -> ExampleResponseIn:
+def _data_value_response(group: ReportedForm, data_set_uid: str, *, names_combo: bool) -> ExampleResponseIn:
     """Turn one grouped data value key into the example projection, resolving its period's dates.
 
     The attribute option combo travels on: it is the third of the three keys the group was formed
     on, so an instance-sourced example of a data set on a non-default category combo says which
     combo its values were captured under rather than dropping the fact the instance held.
+    `names_combo` puts it in the example's id as well, because two combos of one unit and period are
+    two forms and need two ids.
     """
+    instance_id = f"{data_set_uid}-{group.period_iso}-{group.organisation_unit_uid}"
+    if names_combo and group.attribute_option_combo_uid:
+        instance_id = f"{instance_id}-{group.attribute_option_combo_uid}"
     try:
         period = parse_period(group.period_iso)
     except ValueError:
         period = None
     return ExampleResponseIn(
-        instance_id=f"{data_set_uid}-{group.period_iso}-{group.organisation_unit_uid}",
+        instance_id=instance_id,
         target_uid=data_set_uid,
         kind="aggregate",
         organisation_unit_uid=group.organisation_unit_uid,
@@ -2853,17 +2988,7 @@ def _emit_organisation_units(
     progress.step(
         "organisation units", f"writing ig/input/fsh/organization and ig/input/resources/{REGISTRY_DIRECTORY}"
     )
-    _refuse_build_aborting_objects(
-        [
-            _CodedObject(
-                resource_type="organisationUnits",
-                uid=organisation_unit.uid,
-                name=organisation_unit.name,
-                code=organisation_unit.code,
-            )
-            for organisation_unit in organisation_units
-        ]
-    )
+    _refuse_build_aborting_objects(_coded_organisation_units(organisation_units))
     selection = project.config.generate.organisation_units
     generate_config = project.config.generate
     ig_status = project.config.ig.status
@@ -3123,7 +3248,7 @@ async def generate_pages(
             published_organisation_unit_uids=frozenset(published.stems.stems),
             assignments=None,
             restrictions=restrictions,
-            today=today,
+            today=_example_reference_date(),
         )
     unit_count = len(organisation_units) if published_stems is None else len(published_stems.stems)
     progress.complete(f"{len(sources):,} questionnaire target(s), {unit_count:,} organisation unit(s)")
@@ -3214,21 +3339,7 @@ def _emit_pages(
     """
     progress.step("pages", f"writing ig/{PAGES_BASE_SUBDIRECTORY}/{PAGES_DIRECTORY}")
     _refuse_build_aborting_form_objects(sources)
-    _refuse_build_aborting_objects(
-        [
-            _CodedObject(resource_type="optionSets", uid=option_set.uid, name=option_set.name, code=option_set.code)
-            for option_set in option_sets
-        ]
-        + [
-            _CodedObject(
-                resource_type="organisationUnits",
-                uid=organisation_unit.uid,
-                name=organisation_unit.name,
-                code=organisation_unit.code,
-            )
-            for organisation_unit in organisation_units
-        ]
-    )
+    _refuse_build_aborting_objects(_coded_option_sets(option_sets) + _coded_organisation_units(organisation_units))
     _refuse_build_aborting_member_names(option_sets)
     pages = PagesIn(
         forms=_published_sources(sources),
@@ -3326,6 +3437,7 @@ async def generate_full(
             f"{len(inputs.categories):,} categor{'y' if len(inputs.categories) == 1 else 'ies'}, "
             f"{len(inputs.organisation_units):,} organisation unit(s)"
         )
+        _refuse_unpublishable_inputs(inputs, config)
         foundation = _emit_foundation(project, progress=progress)
         option_sets = _emit_option_sets(
             project,
@@ -3395,7 +3507,7 @@ async def generate_full(
                 published_organisation_unit_uids=frozenset(inputs.organisation_unit_stems.stems),
                 assignments=inputs.assignments,
                 restrictions=inputs.attribute_option_restrictions,
-                today=datetime.now(tz=UTC).date(),
+                today=_example_reference_date(),
             ),
             attribute_option_restrictions=inputs.attribute_option_restrictions,
             substituted=gate is not None and gate.substituting,
@@ -3443,6 +3555,7 @@ async def _generate_registry_package(
     level_names = OrganisationUnitLevelNames(levels=screening.screen(level_rows, geometry_notes))
     stems = plan_organisation_unit_stems(organisation_unit_stem_subjects(organisation_units), config.naming.source)
     progress.complete(f"{len(organisation_units):,} organisation unit(s)")
+    _refuse_build_aborting_objects(_coded_organisation_units(organisation_units))
     foundation = _emit_foundation(project, progress=progress)
     registry = _emit_organisation_units(
         project,

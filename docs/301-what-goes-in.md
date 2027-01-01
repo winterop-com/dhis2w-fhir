@@ -636,6 +636,11 @@ guide is a *published document*: with `"instance"` against a production
 server, real reported values travel into it - review every example before
 publishing if you ever do this.
 
+**A registration form's examples are people.** For a tracker program,
+`"instance"` publishes the people most recently enrolled: their attribute
+values - names, birth dates, phone numbers - and their DHIS2 identifiers. Every
+such run prints a `personal-data` note naming the forms.
+
 **Example.**
 
 ```toml
@@ -643,7 +648,9 @@ publishing if you ever do this.
 source = "instance"
 ```
 
-Example responses carry values actually recorded on the connected server.
+Example responses carry values actually recorded on the connected server, at
+the organisation units the guide publishes. A record of any other unit is passed
+over, and the run names those units.
 
 **Default:** `"synthetic"` - **If you leave it out:** examples are invented
 and safe everywhere.

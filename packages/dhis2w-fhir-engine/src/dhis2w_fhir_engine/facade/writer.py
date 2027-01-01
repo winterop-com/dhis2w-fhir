@@ -23,6 +23,7 @@ and diffs quiet.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Literal
 
@@ -183,6 +184,7 @@ def sync_json_artifacts(
     artifacts: list[JsonArtifact],
     *,
     owned_prefix: str | None = None,
+    owned_identifier: str | None = None,
 ) -> SyncReport:
     """Write changed/new JSON verbatim and delete every unproduced `*.json` in the target directory this owns.
 
@@ -193,6 +195,10 @@ def sync_json_artifacts(
     `owned_prefix` narrows that ownership to the file names starting with it, which is how two targets
     share one directory: the option-set and category ConceptMaps sit together in `concept-maps/` behind a
     single publisher glob, each sweeping the ids its own naming tokens produce.
+
+    `owned_identifier` narrows it further, to the resources generated from one DHIS2 collection, named
+    by the last segment of the identifier system they state (`option-set` for `<base>/id/option-set`).
+    A naming token may be empty, and the prefix it leaves behind then begins every family's names.
     """
     report = SyncReport()
     produced: set[str] = set()
@@ -210,9 +216,28 @@ def sync_json_artifacts(
         for path in sorted(target.glob(_JSON_SWEPT_PATTERN)):
             if path.name in produced or (owned_prefix is not None and not path.name.startswith(owned_prefix)):
                 continue
+            if owned_identifier is not None and not _states_identifier(path, owned_identifier):
+                continue
             path.unlink()
             report.deleted.append(path.name)
     return report
+
+
+def _states_identifier(path: Path, object_segment: str) -> bool:
+    """Whether the resource in this file identifies itself in `<base>/id/<object_segment>`.
+
+    A file that does not parse states nothing, so a sweep that has to know whose it is leaves it alone.
+    """
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    stated = document.get("identifier") if isinstance(document, dict) else None
+    identifiers = stated if isinstance(stated, list) else [stated]
+    return any(
+        isinstance(identifier, dict) and str(identifier.get("system") or "").endswith(f"/id/{object_segment}")
+        for identifier in identifiers
+    )
 
 
 def _headed_content(artifact: FshArtifact) -> str:

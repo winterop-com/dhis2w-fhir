@@ -123,11 +123,20 @@ def markdown_text(value: str, *, table_cell: bool = False) -> str:
     `table_cell = True` additionally escapes `|` as `\|` and flattens whitespace, which is what
     keeps a name holding a pipe or a description holding a newline inside its own table cell.
     Body text keeps its line structure, with CRLF normalised to LF so paragraph breaks survive.
+
+    The brace opening `{{` or `{%` is escaped too: Jekyll evaluates Liquid before it reads markdown,
+    so a description quoting a template would otherwise be run as one.
     """
     escaped = (value or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    escaped = _LIQUID_OPENING.sub("&#123;", escaped)
     if table_cell:
         return " ".join(escaped.replace("|", "\\|").split())
     return escaped.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def markdown_span(value: str) -> str:
+    """Render metadata-derived text for a heading, a bold span or a sentence, where a newline would end it."""
+    return " ".join(markdown_text(value).split())
 
 
 def fsh_code(value: str) -> str:
@@ -136,6 +145,9 @@ def fsh_code(value: str) -> str:
 
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+#: The brace that opens a Liquid output or tag, which Jekyll evaluates wherever a page carries it.
+_LIQUID_OPENING = re.compile(r"\{(?=[{%])")
 
 
 def join_id_tokens(*tokens: str) -> str:

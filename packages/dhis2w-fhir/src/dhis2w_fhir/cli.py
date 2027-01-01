@@ -4253,8 +4253,8 @@ def doctor_command(
         typer.Option(
             "--workspace",
             file_okay=False,
-            help="Directory to run in, kept after the run. The default is a temporary directory, "
-            "removed when the run ends unless --keep says otherwise.",
+            help="Directory to run in, kept after the run: a new or empty one, or the workspace of an earlier "
+            "run. The default is a temporary directory, removed when the run ends unless --keep says otherwise.",
         ),
     ] = None,
     keep: Annotated[

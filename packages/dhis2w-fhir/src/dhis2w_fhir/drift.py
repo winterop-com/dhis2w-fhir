@@ -12,7 +12,7 @@ is a data set the selection tables leave out. The scope is read from the same `f
 publication was generated under, so the question is always "does this guide still describe the part
 of the instance it claims to describe", never "has the instance changed anywhere".
 
-## The five classes
+## The six classes
 
 | Class | Published side | Instance side |
 | --- | --- | --- |
@@ -21,6 +21,7 @@ of the instance it claims to describe", never "has the instance changed anywhere
 | Tracked entity attributes | a `tracker` or `tracked-entity` form's questions | the program's or type's attributes |
 | Data elements | an `aggregate`, `event`, or `tracker-event` form's questions | the data set's or stage's elements |
 | Program stages | the `tracker-event` forms a tracker program publishes | that program's stages |
+| Forms | every published form's title | the name of the DHIS2 object behind it |
 
 Each class reports in both directions and on renames alike: something the instance gained, something
 it lost, and something whose name changed under an identity that did not. A rename matters because
@@ -68,7 +69,12 @@ from dhis2w_fhir_engine.facade.conversion.artifacts import load_compiled_artifac
 from dhis2w_fhir_engine.facade.implementation_guide import load_declared_examples
 from dhis2w_fhir_engine.facade.names import flatten_whitespace
 from dhis2w_fhir_engine.facade.resources.option_sets.builders import code_system_canonical
-from dhis2w_fhir_engine.facade.resources.questionnaires.schemas import FORM_KIND_PROFILES, FormKind, QuestionnaireNaming
+from dhis2w_fhir_engine.facade.resources.questionnaires.schemas import (
+    DISPLAY_NAME_SEPARATOR,
+    FORM_KIND_PROFILES,
+    FormKind,
+    QuestionnaireNaming,
+)
 from dhis2w_fhir_engine.facade.substitution import substitute_build_aborting_text
 from pydantic import BaseModel, ConfigDict
 
@@ -134,8 +140,9 @@ class DriftSubject(StrEnum):
     """The kinds of object this report covers, each spelled as a reader of the guide would say it.
 
     The first five are what the report is about: the objects a guide carries inside its artifacts.
-    The rest name the DHIS2 object one whole artifact was generated from, for the one case where the
-    artifact outlived it - a selected option set or form the instance no longer holds. Naming that
+    The rest name the DHIS2 object one whole artifact was generated from, for the two cases where the
+    artifact itself is out of date - a selected option set or form the instance no longer holds, and a
+    form whose object was renamed. Naming that
     object as an option or a data element would be naming the wrong thing.
     """
 
@@ -313,6 +320,8 @@ class InstanceForm(BaseModel):
 
     uid: str
     name: str = ""
+    """The name a form generated today would be titled by, which for a program stage carries its program's."""
+
     questions: tuple[InstanceObject, ...] = ()
     stages: tuple[InstanceObject, ...] = ()
     """The program's stages, read only for a tracker program - the one kind that publishes a form per stage."""
@@ -488,7 +497,7 @@ def compare_option_set(published: PublishedOptionSet, instance: InstanceOptionSe
 def compare_form(
     published: PublishedForm, instance: InstanceForm | None, published_stage_uids: frozenset[str]
 ) -> list[DriftFinding]:
-    """Judge one published form's questions against what the instance says its DHIS2 object collects.
+    """Judge one published form's name and questions against what the instance says of its DHIS2 object.
 
     A tracker registration form answers for its program's attributes and a `tracked-entity` form for
     its type's; every other kind answers for data elements. A tracker program is also asked for its
@@ -505,7 +514,19 @@ def compare_form(
                 published_name=published.title,
             )
         ]
-    findings = _compare(subject, published.holder, published.questions, instance.questions)
+    findings: list[DriftFinding] = []
+    if instance.name and not _names_agree(published.title, instance.name):
+        findings.append(
+            DriftFinding(
+                subject=_FORM_SUBJECTS[published.kind],
+                kind=DriftKind.RENAMED,
+                uid=published.uid,
+                holder=_SELECTION_HOLDER,
+                published_name=published.title,
+                instance_name=flatten_whitespace(instance.name),
+            )
+        )
+    findings.extend(_compare(subject, published.holder, published.questions, instance.questions))
     findings.extend(
         DriftFinding(
             subject=DriftSubject.PROGRAM_STAGE,
@@ -771,10 +792,11 @@ async def _instance_forms(client: Dhis2Client, forms: Sequence[PublishedForm]) -
         client,
         "/api/programStages",
         "programStages",
-        "id,name,programStageDataElements[dataElement[id,name]]",
+        "id,name,program[id,name],programStageDataElements[dataElement[id,name]]",
         by_kind.get("tracker-event", []),
     ):
-        resolved.update(_one_form(entry, _nested_objects(_list(entry, "programStageDataElements"), "dataElement")))
+        named = {**entry, "name": _stage_form_name(entry)}
+        resolved.update(_one_form(named, _nested_objects(_list(entry, "programStageDataElements"), "dataElement")))
     for entry in await _read_batched(
         client,
         "/api/trackedEntityTypes",
@@ -786,6 +808,14 @@ async def _instance_forms(client: Dhis2Client, forms: Sequence[PublishedForm]) -
             _one_form(entry, _nested_objects(_list(entry, "trackedEntityTypeAttributes"), "trackedEntityAttribute"))
         )
     return resolved
+
+
+def _stage_form_name(entry: dict[str, Any]) -> str:
+    """The title a program stage's form carries, `<program> - <stage>`, or nothing when no program is named."""
+    program = entry.get("program")
+    program_name = str(program.get("name") or "") if isinstance(program, dict) else ""
+    stage_name = str(entry.get("name") or "")
+    return f"{program_name}{DISPLAY_NAME_SEPARATOR}{stage_name}" if program_name and stage_name else ""
 
 
 def _one_form(

@@ -12,6 +12,7 @@ from dhis2w_fhir.resources.pages.builders import (
     INTRO_SUFFIX,
     PAGES_DIRECTORY,
     SITE_PAGE_FILENAMES,
+    _capture_links,
     build_page_artifacts,
 )
 from dhis2w_fhir.resources.pages.schemas import PagesIn
@@ -19,7 +20,7 @@ from dhis2w_fhir_engine.facade.attributes import AttributeCodeIndex
 from dhis2w_fhir_engine.facade.config import GenerateConfig, NamingConfig
 from dhis2w_fhir_engine.facade.foundation.schemas import IDENTIFIER_SYSTEM_SUBJECTS
 from dhis2w_fhir_engine.facade.i18n import TranslationIn
-from dhis2w_fhir_engine.facade.names import markdown_text
+from dhis2w_fhir_engine.facade.names import markdown_span, markdown_text
 from dhis2w_fhir_engine.facade.period.schemas import PERIOD_TYPE_DEFINITIONS
 from dhis2w_fhir_engine.facade.resources.attribute_combos.restrictions import (
     AttributeOptionRestrictions,
@@ -1048,3 +1049,24 @@ def test_a_form_without_sections_tabulates_its_translated_questions_without_a_se
     intro = render_pages(translated_pages_input(), GenerateConfig())[f"Questionnaire-A03MvHHogjR{INTRO_SUFFIX}"]
 
     assert "| Question | Translations |\n| --- | --- |\n| Apgar Score | `lo`: ຄະແນນ Apgar |\n" in intro
+
+
+def test_a_liquid_opening_in_metadata_text_is_escaped() -> None:
+    """Jekyll evaluates Liquid before it reads markdown, so a name quoting a template must not open one."""
+    assert markdown_text("{{ site.x }} {% include y %} {z}") == "&#123;{ site.x }} &#123;% include y %} {z}"
+    assert markdown_span("Ante\nnatal\r\n {{ x }}") == "Ante natal &#123;{ x }}"
+
+
+def test_the_capture_page_lists_the_link_ids_an_event_form_has() -> None:
+    """An event value has no disaggregation slot, so a disaggregated element is one plain question there."""
+    combo = CategoryComboIn(
+        uid="CcAaBbCcDdE", name="Age", option_combos=[CategoryOptionComboIn(uid="Coc1aaaaaaa", name="Under 1y")]
+    )
+    item = QuestionnaireItemIn(uid="De2aaaaaaaa", name="Doses", value_type="INTEGER", category_combo=combo)
+    event = QuestionnaireSourceIn(uid="Pr1aaaaaaaa", name="Referral", kind="event", flat_items=[item])
+    aggregate = QuestionnaireSourceIn(
+        uid="Ds1aaaaaaaa", name="Immunisation", kind="aggregate", period_type="Monthly", flat_items=[item]
+    )
+
+    assert [row.link_id for row in _capture_links(event)] == ["De2aaaaaaaa"]
+    assert [row.link_id for row in _capture_links(aggregate)] == ["De2aaaaaaaa.Coc1aaaaaaa"]

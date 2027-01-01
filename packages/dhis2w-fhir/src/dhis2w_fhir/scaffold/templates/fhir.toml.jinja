@@ -4,7 +4,7 @@
 # https://winterop-com.github.io/dhis2w-fhir/301-fhir-toml/
 
 {% if profile %}
-profile = "{{ profile }}"           # DHIS2 profile to read metadata from
+profile = {{ profile | toml_string }}           # DHIS2 profile to read metadata from
 {% else %}
 # profile = "myserver"              # optional: DHIS2 profile to read metadata from
 {% endif %}
@@ -16,8 +16,8 @@ profile = "{{ profile }}"           # DHIS2 profile to read metadata from
 id = "{{ ig_id }}"
 canonical = "{{ canonical }}"
 name = "{{ name }}"
-title = "{{ title }}"
-publisher = "{{ publisher }}"
+title = {{ title | toml_string }}
+publisher = {{ publisher | toml_string }}
 # "draft" while building; "active" for production - drives the sushi-config status
 # and the status and experimental flag on every generated CodeSystem/ValueSet/Questionnaire.
 status = "{{ status }}"
