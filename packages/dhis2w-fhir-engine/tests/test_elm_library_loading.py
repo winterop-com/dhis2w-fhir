@@ -154,7 +154,7 @@ class TestExpressionReferences:
             "operand": [{"type": "ExpressionRef", "name": "Base"}, {"type": "ExpressionRef", "name": "Base"}],
         }
         assert visitor.evaluate(node) == 20
-        found, cached = visitor.context.get_cached_definition("Base")
+        found, cached = visitor.context.get_cached_definition("Fixture|1.0|Base")
         assert (found, cached) == (True, 10)
 
     @pytest.mark.parametrize(
@@ -354,8 +354,8 @@ class TestQueries:
     def test_query_over_an_empty_source_is_empty(self, visitor: ELMExpressionVisitor, source: dict[str, Any]) -> None:
         assert visitor.evaluate(query_over(source)) == []
 
-    def test_query_promotes_a_scalar_source(self, visitor: ELMExpressionVisitor) -> None:
-        assert visitor.evaluate(query_over(integer(5))) == [5]
+    def test_query_over_one_value_answers_with_one(self, visitor: ELMExpressionVisitor) -> None:
+        assert visitor.evaluate(query_over(integer(5))) == 5
 
     def test_query_where_filters_items(self, visitor: ELMExpressionVisitor) -> None:
         node = query_over(

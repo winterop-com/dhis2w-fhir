@@ -10,8 +10,9 @@ from pydantic import BaseModel, ConfigDict
 
 from dhis2w_fhir_engine.evaluation.cql.context import CQLContext
 from dhis2w_fhir_engine.evaluation.cql.evaluator import CQLEvaluator
-from dhis2w_fhir_engine.evaluation.cql.types import CQLInterval, CQLTuple
+from dhis2w_fhir_engine.evaluation.cql.types import CQLInterval, CQLRatio, CQLTuple
 from dhis2w_fhir_engine.evaluation.elm.evaluator import ELMEvaluator
+from dhis2w_fhir_engine.evaluation.elm.exceptions import ELMValidationError
 from dhis2w_fhir_engine.evaluation.elm.serializer import (
     ELMSerializer,
     serialize_to_elm,
@@ -22,6 +23,13 @@ from dhis2w_fhir_engine.evaluation.elm.visitor import ELMExpressionVisitor
 from dhis2w_fhir_engine.evaluation.types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
 ELM_TYPE = "{urn:hl7-org:elm-types:r1}"
+
+#: The birth date of the patient a library is evaluated for
+PATIENT_BIRTH_DATE = {
+    "type": "Property",
+    "path": "birthDate",
+    "source": {"type": "ExpressionRef", "name": "Patient"},
+}
 
 
 class IdentifierContext(BaseModel):
@@ -191,10 +199,10 @@ class TestExpressionRoundTrip:
 
     def test_ratio_literal(self, serializer: ELMSerializer, visitor: ELMExpressionVisitor) -> None:
         result = visitor.evaluate(serializer.serialize_expression("1 'mg' : 2 'mg'"))
-        assert result == {
-            "numerator": Quantity(value=Decimal("1"), unit="mg"),
-            "denominator": Quantity(value=Decimal("2"), unit="mg"),
-        }
+        assert result == CQLRatio(
+            numerator=Quantity(value=Decimal("1"), unit="mg"),
+            denominator=Quantity(value=Decimal("2"), unit="mg"),
+        )
 
     def test_long_literal(self, serializer: ELMSerializer, visitor: ELMExpressionVisitor) -> None:
         elm = serializer.serialize_expression("100L")
@@ -279,7 +287,7 @@ class TestExpressionRoundTrip:
             ("Concatenate('a', 'b')", "ab"),
             ("StartsWith('hello', 'he')", True),
             ("EndsWith('hello', 'lo')", True),
-            ("Matches('a1', '[0-9]')", True),
+            ("Matches('a1', 'a[0-9]')", True),
             ("Contains({1, 2}, 2)", True),
             ("In(2, {1, 2})", True),
             ("Includes({1, 2}, {1})", True),
@@ -354,10 +362,12 @@ class TestExpressionRoundTrip:
         result = visitor.evaluate(serializer.serialize_expression("Today()"))
         assert result == FHIRDate(year=today.year, month=today.month, day=today.day)
 
-    def test_age_in_years_of_todays_birthdate_is_zero(
-        self, serializer: ELMSerializer, visitor: ELMExpressionVisitor
-    ) -> None:
-        assert visitor.evaluate(serializer.serialize_expression("AgeInYears()")) == 0
+    def test_age_in_years_is_of_the_patient(self) -> None:
+        source = "library Age\nusing FHIR version '4.0.1'\ncontext Patient\ndefine Age: AgeInYearsAt(@2024-06-14)"
+        patient = {"resourceType": "Patient", "birthDate": "2000-06-15"}
+        evaluator = ELMEvaluator()
+        evaluator.load(serialize_to_elm(source))
+        assert evaluator.evaluate_definition("Age", resource=patient) == 23
 
 
 class TestExpressionShapes:
@@ -448,12 +458,10 @@ class TestExpressionShapes:
         assert elm["source"]["type"] == "List"
         assert elm["separator"]["value"] == "-"
 
-    def test_replace_matches_names_its_three_parts(self, serializer: ELMSerializer) -> None:
+    def test_replace_matches_takes_three_operands(self, serializer: ELMSerializer) -> None:
         elm = serializer.serialize_expression("ReplaceMatches('a1', '[0-9]', 'x')")
         assert elm["type"] == "ReplaceMatches"
-        assert elm["argument"]["value"] == "a1"
-        assert elm["pattern"]["value"] == "[0-9]"
-        assert elm["substitution"]["value"] == "x"
+        assert [operand["value"] for operand in elm["operand"]] == ["a1", "[0-9]", "x"]
 
     def test_split_names_its_parts(self, serializer: ELMSerializer) -> None:
         elm = serializer.serialize_expression("Split('a,b', ',')")
@@ -474,20 +482,20 @@ class TestExpressionShapes:
             ("AgeInDays()", "Day"),
         ],
     )
-    def test_age_functions_without_arguments_default_to_today(
+    def test_age_functions_without_arguments_are_of_the_patient(
         self, serializer: ELMSerializer, expression: str, precision: str
     ) -> None:
         elm = serializer.serialize_expression(expression)
         assert elm["type"] == "CalculateAge"
         assert elm["precision"] == precision
-        assert elm["operand"] == {"type": "Today"}
+        assert elm["operand"] == PATIENT_BIRTH_DATE
 
     @pytest.mark.parametrize(
         ("expression", "precision"),
         [
-            ("AgeInYears(@2000-01-01)", "Year"),
-            ("AgeInMonths(@2000-01-01)", "Month"),
-            ("AgeInDays(@2000-01-01)", "Day"),
+            ("CalculateAgeInYears(@2000-01-01)", "Year"),
+            ("CalculateAgeInMonths(@2000-01-01)", "Month"),
+            ("CalculateAgeInDays(@2000-01-01)", "Day"),
         ],
     )
     def test_age_functions_with_an_argument(self, serializer: ELMSerializer, expression: str, precision: str) -> None:
@@ -700,7 +708,7 @@ class TestParameterAndTypeSpecifiers:
 
     def test_qualified_type_name_lands_in_the_fhir_namespace(self) -> None:
         parameter = self.parameter("library Test\nparameter P FHIR.Patient")
-        assert parameter["parameterTypeSpecifier"]["name"] == "{http://hl7.org/fhir}FHIR.Patient"
+        assert parameter["parameterTypeSpecifier"]["name"] == "{http://hl7.org/fhir}Patient"
 
     def test_list_type_specifier(self) -> None:
         parameter = self.parameter("library Test\nparameter Names List<String>")
@@ -815,10 +823,17 @@ class TestFunctionDefinitions:
         source = "library Test\ndefine fluent function Doubled(a Integer): a * 2"
         assert statement(serialize_to_elm(source), "Doubled")["fluent"] is True
 
-    def test_untyped_operand_falls_back_to_the_fhir_namespace(self) -> None:
-        source = "library Test\ndefine function Ident(a): a"
-        operand = statement(serialize_to_elm(source), "Ident")["operand"][0]
-        assert operand["operandTypeSpecifier"]["name"].startswith("{http://hl7.org/fhir}")
+    def test_an_operand_keeps_the_type_it_is_declared_with(self) -> None:
+        source = "library Test\ndefine function Count2(a List<Integer>): a"
+        operand = statement(serialize_to_elm(source), "Count2")["operand"][0]
+        assert operand["operandTypeSpecifier"] == {
+            "type": "ListTypeSpecifier",
+            "elementType": {"type": "NamedTypeSpecifier", "name": f"{ELM_TYPE}Integer"},
+        }
+
+    def test_source_with_a_syntax_error_is_refused(self) -> None:
+        with pytest.raises(ELMValidationError, match="Syntax error at line 3"):
+            serialize_to_elm("library Test\ndefine Broken: 1 +\ndefine Fine: 2")
 
     def test_function_without_operands_omits_the_operand_list(self) -> None:
         source = "library Test\ndefine function Constant(): 1"
@@ -869,7 +884,10 @@ class TestQuerySerialization:
 
     def test_sort_by_a_named_column(self) -> None:
         sort_items = self.query("return N sort by N desc")["sort"]["by"]
-        assert sort_items == [{"expression": {"type": "ExpressionRef", "name": "N"}, "direction": "desc"}]
+        assert sort_items == [
+            {"type": "ByExpression", "expression": {"type": "Property", "path": "N", "source": _alias("$this")}}
+            | {"direction": "desc"}
+        ]
 
     def test_sort_by_a_named_column_ascending(self) -> None:
         sort_items = self.query("return N sort by N asc")["sort"]["by"]
@@ -897,7 +915,7 @@ class TestQuerySerialization:
         assert aggregate["expression"]["operand"] == [_alias("T"), _alias("N")]
 
     def test_a_definition_outside_a_query_stays_an_expression_reference(self) -> None:
-        source = "library Test\ndefine N: 1\ndefine Q: from { 1, 2 } N return N\ndefine After: N"
+        source = "library Test\ndefine N: 1\ndefine Q: from ({ 1, 2 }) N return N\ndefine After: N"
         elm = serialize_to_elm(source)
         assert statement(elm, "After")["expression"] == {"type": "ExpressionRef", "name": "N"}
 
@@ -944,7 +962,7 @@ class TestRetrieveSerialization:
         source = "library Test\nusing FHIR version '4.0.1'\ndefine P: FHIR.Patient { id: 'p1' }"
         expression = statement(serialize_to_elm(source), "P")["expression"]
         assert expression["type"] == "Instance"
-        assert expression["classType"] == "{http://hl7.org/fhir}FHIR.Patient"
+        assert expression["classType"] == "{http://hl7.org/fhir}Patient"
         assert expression["element"] == [
             {"name": "id", "value": {"type": "Literal", "valueType": f"{ELM_TYPE}String", "value": "p1"}}
         ]

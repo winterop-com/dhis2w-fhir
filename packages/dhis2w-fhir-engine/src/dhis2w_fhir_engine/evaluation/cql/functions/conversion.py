@@ -4,9 +4,13 @@ Implements: ToString, ToInteger, ToDecimal, ToBoolean, ToDate, ToDateTime, ToTim
 ToQuantity, Coalesce, IsNull, IsTrue, IsFalse, ToList, ToChars
 """
 
+from calendar import monthrange
+from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
+
+from dhis2w_fhir_engine.evaluation.exceptions import CQLError
 
 from ...types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
@@ -150,7 +154,7 @@ def _to_quantity(args: list[Any]) -> Quantity | None:
 
     Handles:
     - Numeric value with optional unit: ToQuantity(5.5) or ToQuantity(5.5, 'cm')
-    - String format: ToQuantity('5.5 cm') or ToQuantity('5.5cm')
+    - String format: a number, then a unit with or without quotes around it
     """
     import re
 
@@ -165,11 +169,11 @@ def _to_quantity(args: list[Any]) -> Quantity | None:
     # If val is a string, try to parse "value unit" format
     if isinstance(val, str) and unit is None:
         # Try to parse string quantity format: "5.5 cm" or "5.5cm"
-        match = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*([a-zA-Z/]+)?\s*$", val)
+        match = re.match(r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:'([^']+)'|([^\s\d']\S*))?\s*$", val)
         if match:
             try:
                 value = Decimal(match.group(1))
-                unit = match.group(2) if match.group(2) else "1"
+                unit = match.group(2) or match.group(3) or "1"
                 return Quantity(value=value, unit=unit)
             except (ValueError, InvalidOperation):
                 return None
@@ -281,6 +285,26 @@ def _to_chars(args: list[Any]) -> list[str] | None:
     if args and args[0] is not None:
         return list(str(args[0]))
     return None
+
+
+def _tester(registry: "FunctionRegistry", converter: str) -> Callable[[list[Any]], bool | None]:
+    """Return the function that reports whether a converter has an answer for a value."""
+
+    def converts(args: list[Any]) -> bool | None:
+        """Report whether the value can be converted. Nobody knows that of a null."""
+        if not args or args[0] is None:
+            return None
+        try:
+            return registry.call(converter, args) is not None
+        except (ArithmeticError, CQLError, TypeError, ValueError):
+            return False
+
+    return converts
+
+
+def _can_convert_quantity(args: list[Any]) -> bool | None:
+    """Report whether a quantity can be given in a unit."""
+    return None if None in args[:2] else _convert_quantity(args) is not None
 
 
 def _convert_quantity(args: list[Any]) -> Quantity | None:
@@ -543,6 +567,42 @@ def _precision(args: list[Any]) -> int | None:
     return None
 
 
+#: The digits of a boundary's precision, each the number of digits a value of it is written with, and the
+#: component the value ends at.
+_PRECISION_DIGITS: dict[int, str] = {
+    4: "year",
+    6: "month",
+    8: "day",
+    10: "hour",
+    12: "minute",
+    14: "second",
+    17: "millisecond",
+}
+_TIME_PRECISION_DIGITS: dict[int, str] = {2: "hour", 4: "minute", 6: "second", 9: "millisecond"}
+
+_LOWEST = {"month": 1, "day": 1, "hour": 0, "minute": 0, "second": 0, "millisecond": 0}
+_HIGHEST = {"month": 12, "hour": 23, "minute": 59, "second": 59, "millisecond": 999}
+
+
+def _filled(value: FHIRDate | FHIRDateTime | FHIRTime, precision: int | None, highest: bool) -> Any:
+    """Return the first or last moment a value can stand for, written to a precision, or null for none there is."""
+    counted = _TIME_PRECISION_DIGITS if isinstance(value, FHIRTime) else _PRECISION_DIGITS
+    digits = {count: name for count, name in counted.items() if name in type(value).model_fields}
+    last = digits.get(max(digits) if precision is None else int(precision))
+    if last is None:
+        return None
+    components: dict[str, int] = {}
+    for name in digits.values():
+        stated = getattr(value, name)
+        if stated is None and highest and name == "day":
+            stated = monthrange(components["year"], components["month"])[1]
+        components[name] = (_HIGHEST if highest else _LOWEST)[name] if stated is None else stated
+        if name == last:
+            break
+    offset = {"tz_offset": value.tz_offset} if isinstance(value, FHIRDateTime) else {}
+    return type(value).model_validate({**components, **offset})
+
+
 def _low_boundary(args: list[Any]) -> Any:
     """Get the lowest possible value for an imprecise value.
 
@@ -565,34 +625,8 @@ def _low_boundary(args: list[Any]) -> Any:
             return decimal_val.quantize(Decimal(quantize_str))
         return decimal_val
 
-    # For FHIRDate - fill in lowest possible values for missing components
-    if isinstance(val, FHIRDate):
-        return FHIRDate(
-            year=val.year,
-            month=val.month if val.month is not None else 1,
-            day=val.day if val.day is not None else 1,
-        )
-
-    # For FHIRDateTime - fill in lowest possible values
-    if isinstance(val, FHIRDateTime):
-        return FHIRDateTime(
-            year=val.year,
-            month=val.month if val.month is not None else 1,
-            day=val.day if val.day is not None else 1,
-            hour=val.hour if val.hour is not None else 0,
-            minute=val.minute if val.minute is not None else 0,
-            second=val.second if val.second is not None else 0,
-            millisecond=val.millisecond if val.millisecond is not None else 0,
-        )
-
-    # For FHIRTime - fill in lowest values
-    if isinstance(val, FHIRTime):
-        return FHIRTime(
-            hour=val.hour,
-            minute=val.minute if val.minute is not None else 0,
-            second=val.second if val.second is not None else 0,
-            millisecond=val.millisecond if val.millisecond is not None else 0,
-        )
+    if isinstance(val, FHIRDate | FHIRDateTime | FHIRTime):
+        return _filled(val, precision, highest=False)
 
     return val
 
@@ -633,55 +667,8 @@ def _high_boundary(args: list[Any]) -> Any:
                 return decimal_val.quantize(Decimal(quantize_str))
         return decimal_val
 
-    # For FHIRDate - fill in highest possible values for missing components
-    if isinstance(val, FHIRDate):
-        month = val.month if val.month is not None else 12
-        # Calculate days in month
-        if month in (1, 3, 5, 7, 8, 10, 12):
-            max_day = 31
-        elif month in (4, 6, 9, 11):
-            max_day = 30
-        else:  # February
-            year = val.year
-            is_leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
-            max_day = 29 if is_leap else 28
-
-        return FHIRDate(
-            year=val.year,
-            month=month,
-            day=val.day if val.day is not None else max_day,
-        )
-
-    # For FHIRDateTime - fill in highest possible values
-    if isinstance(val, FHIRDateTime):
-        month = val.month if val.month is not None else 12
-        if month in (1, 3, 5, 7, 8, 10, 12):
-            max_day = 31
-        elif month in (4, 6, 9, 11):
-            max_day = 30
-        else:
-            year = val.year
-            is_leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
-            max_day = 29 if is_leap else 28
-
-        return FHIRDateTime(
-            year=val.year,
-            month=month,
-            day=val.day if val.day is not None else max_day,
-            hour=val.hour if val.hour is not None else 23,
-            minute=val.minute if val.minute is not None else 59,
-            second=val.second if val.second is not None else 59,
-            millisecond=val.millisecond if val.millisecond is not None else 999,
-        )
-
-    # For FHIRTime - fill in highest values
-    if isinstance(val, FHIRTime):
-        return FHIRTime(
-            hour=val.hour,
-            minute=val.minute if val.minute is not None else 59,
-            second=val.second if val.second is not None else 59,
-            millisecond=val.millisecond if val.millisecond is not None else 999,
-        )
+    if isinstance(val, FHIRDate | FHIRDateTime | FHIRTime):
+        return _filled(val, precision, highest=True)
 
     return val
 
@@ -703,7 +690,7 @@ def _min_value(args: list[Any]) -> Any:
 
     if type_name == "decimal":
         # CQL spec: minimum decimal is -10^28 + 1
-        return Decimal("-99999999999999999999999999.99999999")
+        return Decimal("-9999999999999999999999999999.99999999")
 
     if type_name == "date":
         return FHIRDate(year=1, month=1, day=1)
@@ -715,7 +702,7 @@ def _min_value(args: list[Any]) -> Any:
         return FHIRTime(hour=0, minute=0, second=0, millisecond=0)
 
     if type_name == "quantity":
-        return Quantity(value=Decimal("-99999999999999999999999999.99999999"), unit="1")
+        return Quantity(value=Decimal("-9999999999999999999999999999.99999999"), unit="1")
 
     return None
 
@@ -737,7 +724,7 @@ def _max_value(args: list[Any]) -> Any:
 
     if type_name == "decimal":
         # CQL spec: maximum decimal is 10^28 - 1
-        return Decimal("99999999999999999999999999.99999999")
+        return Decimal("9999999999999999999999999999.99999999")
 
     if type_name == "date":
         return FHIRDate(year=9999, month=12, day=31)
@@ -749,7 +736,7 @@ def _max_value(args: list[Any]) -> Any:
         return FHIRTime(hour=23, minute=59, second=59, millisecond=999)
 
     if type_name == "quantity":
-        return Quantity(value=Decimal("99999999999999999999999999.99999999"), unit="1")
+        return Quantity(value=Decimal("9999999999999999999999999999.99999999"), unit="1")
 
     return None
 
@@ -772,6 +759,9 @@ def register(registry: "FunctionRegistry") -> None:
     registry.register("IsFalse", _is_false, category="conversion", min_args=1, max_args=1)
     registry.register("ToList", _to_list, category="conversion", min_args=1, max_args=1)
     registry.register("ToChars", _to_chars, category="conversion", min_args=1, max_args=1)
+    for target in ("String", "Boolean", "Integer", "Decimal", "Date", "DateTime", "Time", "Quantity"):
+        registry.register(f"ConvertsTo{target}", _tester(registry, f"To{target}"), category="conversion", max_args=1)
+    registry.register("CanConvertQuantity", _can_convert_quantity, category="conversion", min_args=2, max_args=2)
     registry.register("ConvertQuantity", _convert_quantity, category="conversion", min_args=2, max_args=2)
     registry.register("Abs", _abs, category="math", min_args=1, max_args=1)
     registry.register("Ceiling", _ceiling, category="math", min_args=1, max_args=1)

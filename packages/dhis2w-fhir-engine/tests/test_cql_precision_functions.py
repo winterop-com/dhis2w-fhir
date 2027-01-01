@@ -10,6 +10,8 @@ Tests for:
 
 from decimal import Decimal
 
+import pytest
+
 from dhis2w_fhir_engine.evaluation.cql import evaluate
 from dhis2w_fhir_engine.evaluation.types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
 
@@ -122,39 +124,31 @@ class TestLowBoundaryDecimal:
         assert evaluate("LowBoundary(null, 2)") is None
 
 
-class TestLowBoundaryDate:
-    """Test LowBoundary function for date values."""
-
-    def test_low_boundary_year_only(self) -> None:
-        """Low boundary for year-only date fills in Jan 1."""
-        result = evaluate("LowBoundary(@2024, 4)")
-        assert isinstance(result, FHIRDate)
-        assert result.year == 2024
-        assert result.month == 1
-        assert result.day == 1
-
-    def test_low_boundary_year_month(self) -> None:
-        """Low boundary for year-month date fills in day 1."""
-        result = evaluate("LowBoundary(@2024-03, 6)")
-        assert isinstance(result, FHIRDate)
-        assert result.year == 2024
-        assert result.month == 3
-        assert result.day == 1
-
-
-class TestLowBoundaryDateTime:
-    """Test LowBoundary function for datetime values."""
-
-    def test_low_boundary_datetime_date_only(self) -> None:
-        """Low boundary for datetime with date only."""
-        result = evaluate("LowBoundary(@2024-03-15T00:00:00, 8)")
-        assert isinstance(result, FHIRDateTime)
-        assert result.year == 2024
-        assert result.month == 3
-        assert result.day == 15
-        assert result.hour == 0
-        assert result.minute == 0
-        assert result.second == 0
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("LowBoundary(@2024, 4)", "@2024"),
+        ("LowBoundary(@2024, 6)", "@2024-01"),
+        ("LowBoundary(@2024-03, 8)", "@2024-03-01"),
+        ("LowBoundary(@2024-03-15T00:00:00, 8)", "DateTime(2024, 3, 15)"),
+        ("LowBoundary(@2024-03-15T, 17)", "@2024-03-15T00:00:00.000"),
+        ("LowBoundary(@T10, 4)", "@T10:00"),
+        ("HighBoundary(@2024, 4)", "@2024"),
+        ("HighBoundary(@2024, 6)", "@2024-12"),
+        ("HighBoundary(@2024, 8)", "@2024-12-31"),
+        ("HighBoundary(@2024-04, 8)", "@2024-04-30"),
+        ("HighBoundary(@2024-02, 8)", "@2024-02-29"),
+        ("HighBoundary(@2023-02, 8)", "@2023-02-28"),
+        ("HighBoundary(@2024-03-15T10:30:45, 14)", "@2024-03-15T10:30:45"),
+        ("HighBoundary(@2024-03-15T10:30, 17)", "@2024-03-15T10:30:59.999"),
+        ("HighBoundary(@2024, null)", "@2024-12-31"),
+        ("HighBoundary(@2024, 7)", "null"),
+        ("HighBoundary(@2024, 17)", "null"),
+    ],
+)
+def test_a_boundary_is_written_to_the_precision_asked_for(expression: str, expected: str) -> None:
+    """A boundary states the components its precision counts, and no more."""
+    assert evaluate(expression) == evaluate(expected)
 
 
 # =============================================================================
@@ -173,66 +167,6 @@ class TestHighBoundaryDecimal:
     def test_high_boundary_null(self) -> None:
         """Null input returns null."""
         assert evaluate("HighBoundary(null, 2)") is None
-
-
-class TestHighBoundaryDate:
-    """Test HighBoundary function for date values."""
-
-    def test_high_boundary_year_only(self) -> None:
-        """High boundary for year-only date fills in Dec 31."""
-        result = evaluate("HighBoundary(@2024, 4)")
-        assert isinstance(result, FHIRDate)
-        assert result.year == 2024
-        assert result.month == 12
-        assert result.day == 31
-
-    def test_high_boundary_year_month_31_days(self) -> None:
-        """High boundary for month with 31 days."""
-        result = evaluate("HighBoundary(@2024-01, 6)")
-        assert isinstance(result, FHIRDate)
-        assert result.year == 2024
-        assert result.month == 1
-        assert result.day == 31
-
-    def test_high_boundary_year_month_30_days(self) -> None:
-        """High boundary for month with 30 days."""
-        result = evaluate("HighBoundary(@2024-04, 6)")
-        assert isinstance(result, FHIRDate)
-        assert result.year == 2024
-        assert result.month == 4
-        assert result.day == 30
-
-    def test_high_boundary_february_leap_year(self) -> None:
-        """High boundary for February in leap year."""
-        result = evaluate("HighBoundary(@2024-02, 6)")
-        assert isinstance(result, FHIRDate)
-        assert result.year == 2024
-        assert result.month == 2
-        assert result.day == 29  # Leap year
-
-    def test_high_boundary_february_non_leap(self) -> None:
-        """High boundary for February in non-leap year."""
-        result = evaluate("HighBoundary(@2023-02, 6)")
-        assert isinstance(result, FHIRDate)
-        assert result.year == 2023
-        assert result.month == 2
-        assert result.day == 28
-
-
-class TestHighBoundaryDateTime:
-    """Test HighBoundary function for datetime values."""
-
-    def test_high_boundary_datetime_with_time(self) -> None:
-        """High boundary for datetime with time keeps time, fills in millisecond."""
-        result = evaluate("HighBoundary(@2024-03-15T10:30:45, 14)")
-        assert isinstance(result, FHIRDateTime)
-        assert result.year == 2024
-        assert result.month == 3
-        assert result.day == 15
-        assert result.hour == 10  # Specified, kept
-        assert result.minute == 30  # Specified, kept
-        assert result.second == 45  # Specified, kept
-        assert result.millisecond == 999  # Unspecified, filled with max
 
 
 # =============================================================================
@@ -357,10 +291,9 @@ class TestPrecisionBoundaryIntegration:
     def test_precision_of_low_boundary(self) -> None:
         """Precision of low boundary date."""
         result = evaluate("Precision(LowBoundary(@2024, 4))")
-        # Low boundary fills in all components, so full day precision
-        assert result == 8
+        assert result == 4
 
     def test_precision_of_high_boundary(self) -> None:
         """Precision of high boundary date."""
-        result = evaluate("Precision(HighBoundary(@2024, 4))")
+        result = evaluate("Precision(HighBoundary(@2024, 8))")
         assert result == 8

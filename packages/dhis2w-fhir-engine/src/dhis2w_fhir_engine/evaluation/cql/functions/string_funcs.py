@@ -30,9 +30,9 @@ def _split(args: list[Any]) -> list[str] | None:
 
     Per CQL spec: If separator is null, returns a list with the original string.
     """
-    if len(args) >= 2:
+    if args:
         s = args[0]
-        sep = args[1]
+        sep = args[1] if len(args) > 1 else None
         if s is None:
             return None
         if sep is None:
@@ -135,6 +135,16 @@ def _matches(args: list[Any]) -> bool | None:
     return None
 
 
+def _substituted(replacement: str, found: re.Match[str]) -> str:
+    """Return a replacement with `$1` as the group it names, and a character after a backslash as itself."""
+    return re.sub(
+        r"\\(.)|\$(\d)",
+        lambda part: part[1] if part[1] is not None else found[int(part[2])] or "",
+        replacement,
+        flags=re.DOTALL,
+    )
+
+
 def _replace_matches(args: list[Any]) -> str | None:
     r"""Replace regex matches in string.
 
@@ -148,14 +158,7 @@ def _replace_matches(args: list[Any]) -> str | None:
         if pattern is None or replacement is None:
             return None
         try:
-            # Process CQL escape sequences in replacement:
-            # \\$ -> $ (literal dollar sign)
-            # \\\ -> \ (literal backslash)
-            repl = str(replacement)
-            # First unescape CQL-style escapes to actual characters
-            repl = repl.replace("\\$", "$")
-            repl = repl.replace("\\\\", "\\")
-            return re.sub(str(pattern), repl, s)
+            return re.sub(str(pattern), lambda found: _substituted(str(replacement), found), s)
         except re.error:
             return None
     return None

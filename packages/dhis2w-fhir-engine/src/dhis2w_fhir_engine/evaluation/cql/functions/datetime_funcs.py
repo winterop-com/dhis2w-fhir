@@ -14,6 +14,16 @@ if TYPE_CHECKING:
     from .registry import FunctionRegistry
 
 
+def iso_offset(hours: Any) -> str:
+    """Return a timezone offset in hours as ISO 8601 writes it, `Z` at zero."""
+    if isinstance(hours, str) and hours[:1] in ("Z", "+", "-") and not hours[1:].replace(".", "").isdigit():
+        return hours
+    minutes = int(round(Decimal(str(hours)) * 60))
+    if minutes == 0:
+        return "Z"
+    return f"{'-' if minutes < 0 else '+'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
 def _today(args: list[Any]) -> FHIRDate:
     """Get current date."""
     d = date.today()
@@ -92,7 +102,7 @@ def _datetime_constructor(args: list[Any]) -> FHIRDateTime | None:
         minute=minute,
         second=second,
         millisecond=millisecond,
-        tz_offset=str(args[7]) if len(args) > 7 and args[7] is not None else None,
+        tz_offset=iso_offset(args[7]) if len(args) > 7 and args[7] is not None else None,
     )
 
 

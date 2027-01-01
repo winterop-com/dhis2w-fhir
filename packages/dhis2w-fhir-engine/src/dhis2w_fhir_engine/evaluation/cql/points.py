@@ -202,6 +202,17 @@ def _in_range(year: int) -> int:
     return year
 
 
+def truncated_to(point: Any, precision: str | None) -> Any:
+    """Return a temporal value read to a precision, or None when it does not state that much."""
+    if precision is None:
+        return None
+    kept = PRECISIONS[: PRECISIONS.index(precision) + 1]
+    fields = {name: getattr(point, name) for name in PRECISIONS if name in type(point).model_fields}
+    if fields.get(precision) is None:
+        return None
+    return point.model_copy(update={name: None for name in fields if name not in kept})
+
+
 def sort_order(left: Any, right: Any) -> int:
     """Return how two sort keys are ordered: as they compare, and the less precise first where they do not.
 
@@ -381,9 +392,5 @@ def units_between(start: Any, end: Any, unit: str) -> int:
 
 def truncated_quotient(dividend: int | Decimal, divisor: int | Decimal) -> int:
     """Divide two numbers and drop the fraction, rounding toward zero."""
-    quotient = (
-        int(Decimal(abs(dividend)) // Decimal(abs(divisor)))
-        if isinstance(dividend, Decimal) or isinstance(divisor, Decimal)
-        else abs(dividend) // abs(divisor)
-    )
+    quotient = int(Decimal(dividend).copy_abs() // Decimal(divisor).copy_abs())
     return int(-quotient if (dividend < 0) != (divisor < 0) else quotient)

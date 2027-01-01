@@ -9,13 +9,40 @@ element by what it states, because JSON does not say what type it is.
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from pydantic import BaseModel
+
 from ..types import FHIRDate, FHIRDateTime, FHIRTime, Quantity
-from .types import CQLCode, CQLConcept, CQLInterval
+from .types import CQLCode, CQLConcept, CQLInterval, CQLTuple
 
 _QUANTITY_KEYS = frozenset({"value", "comparator", "unit", "system", "code", "id", "extension", "resourceType"})
 _PERIOD_KEYS = frozenset({"start", "end", "id", "extension", "resourceType"})
 _RANGE_KEYS = frozenset({"low", "high", "id", "extension", "resourceType"})
 _CODING_KEYS = frozenset({"system", "version", "code", "display", "userSelected", "id", "extension", "resourceType"})
+
+
+# The R4 choice elements a CQL author names without its type. Held as a list rather than derived from a
+# prefix rule because a prefix rule cannot tell `Observation.value[x]` from `QuestionnaireResponse.linkId`
+# or `Observation.referenceRange`, and answering one of those for a choice would be worse than answering
+# nothing. A choice element this list has not heard of is reachable under its concrete name.
+CHOICE_ELEMENT_NAMES: frozenset[str] = frozenset(
+    {
+        "abatement",
+        "asNeeded",
+        "born",
+        "collected",
+        "deceased",
+        "effective",
+        "medication",
+        "multipleBirth",
+        "occurrence",
+        "onset",
+        "performed",
+        "scheduled",
+        "serviced",
+        "timing",
+        "value",
+    }
+)
 
 
 def temporal_from_text(text: str) -> FHIRDate | FHIRDateTime | FHIRTime | None:
@@ -106,3 +133,45 @@ def declared_value(value: Any, type_name: str | None) -> Any:
     if name in ("quantity", "code", "concept") or name.startswith("interval<"):
         return system_value(value)
     return value
+
+
+def _element_of(resource: dict[str, Any], name: str) -> Any:
+    """Read a member of a FHIR resource dict, resolving a choice element to the type it was written as.
+
+    FHIR writes a choice element under its concrete type - `Observation.effective[x]` reaches the wire as
+    `effectiveDateTime` or `effectivePeriod` - and a CQL author names the choice, not the type. When the
+    plain name holds nothing, the one key that continues it with a capitalised type name answers instead.
+    """
+    value = resource.get(name)
+    if value is not None:
+        return value
+    if name not in CHOICE_ELEMENT_NAMES:
+        return None
+    for key, choice_value in resource.items():
+        if key.startswith(name) and len(key) > len(name) and key[len(name)].isupper():
+            return choice_value
+    return None
+
+
+def member_of(value: Any, name: str) -> Any:
+    """Return one member of a value: an element of a document, of a tuple, or of one of CQL's own values.
+
+    FHIR's primitive types hold what they are in `value`, which a document writes as the primitive itself.
+    """
+    if isinstance(value, dict):
+        return _element_of(value, name)
+    if isinstance(value, CQLTuple):
+        return value.elements.get(name)
+    if isinstance(value, CQLInterval):
+        members = {
+            "low": value.low,
+            "high": value.high,
+            "lowClosed": value.low_closed,
+            "highClosed": value.high_closed,
+            "start": value.low,
+            "end": value.high,
+        }
+        return members.get(name)
+    if isinstance(value, BaseModel) and name in type(value).model_fields:
+        return getattr(value, name)
+    return value if name == "value" else None

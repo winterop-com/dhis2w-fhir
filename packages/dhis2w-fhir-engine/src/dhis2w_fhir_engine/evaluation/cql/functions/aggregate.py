@@ -41,6 +41,11 @@ def _numbers(args: list[Any]) -> tuple[list[Any], str | None] | None:
     return [magnitude.value for magnitude in magnitudes if magnitude is not None], first.unit
 
 
+def _to_scale(number: Decimal) -> Decimal:
+    """Return a computed number with no more decimals than a CQL Decimal holds, which is eight."""
+    return round(number, 8) if int(number.as_tuple().exponent) < -8 else number
+
+
 def _in_unit(number: Any, unit: str | None) -> Any:
     """Return an aggregate as the quantity its values were, or as the number it is."""
     return number if unit is None or number is None else Quantity(value=Decimal(str(number)), unit=unit)
@@ -79,8 +84,7 @@ def _avg(args: list[Any]) -> Any:
     if read is None:
         return None
     total = sum(read[0])
-    mean = total / Decimal(len(read[0])) if isinstance(total, Decimal) else total / len(read[0])
-    return _in_unit(mean, read[1])
+    return _in_unit(_to_scale(Decimal(str(total)) / len(read[0])), read[1])
 
 
 def _min(args: list[Any]) -> Any:
@@ -142,7 +146,7 @@ def _product(args: list[Any]) -> Any:
     return result
 
 
-def _geometric_mean(args: list[Any]) -> float | None:
+def _geometric_mean(args: list[Any]) -> Decimal | None:
     """Geometric mean of numeric values."""
     if not args or not isinstance(args[0], list):
         return None
@@ -150,10 +154,10 @@ def _geometric_mean(args: list[Any]) -> float | None:
     if not values:
         return None
     log_sum = sum(math.log(v) for v in values)
-    return math.exp(log_sum / len(values))
+    return _to_scale(Decimal(str(math.exp(log_sum / len(values)))))
 
 
-def _population_variance(args: list[Any]) -> float | None:
+def _population_variance(args: list[Any]) -> Decimal | None:
     """Population variance of numeric values."""
     if not args or not isinstance(args[0], list):
         return None
@@ -161,10 +165,10 @@ def _population_variance(args: list[Any]) -> float | None:
     if len(values) < 1:
         return None
     mean = sum(values) / len(values)
-    return sum((v - mean) ** 2 for v in values) / len(values)
+    return _to_scale(Decimal(str(sum((v - mean) ** 2 for v in values) / len(values))))
 
 
-def _variance(args: list[Any]) -> float | None:
+def _variance(args: list[Any]) -> Decimal | None:
     """Sample variance of numeric values."""
     if not args or not isinstance(args[0], list):
         return None
@@ -172,19 +176,19 @@ def _variance(args: list[Any]) -> float | None:
     if len(values) < 2:
         return None
     mean = sum(values) / len(values)
-    return sum((v - mean) ** 2 for v in values) / (len(values) - 1)
+    return _to_scale(Decimal(str(sum((v - mean) ** 2 for v in values) / (len(values) - 1))))
 
 
-def _population_stddev(args: list[Any]) -> float | None:
+def _population_stddev(args: list[Any]) -> Decimal | None:
     """Population standard deviation."""
     var = _population_variance(args)
-    return math.sqrt(var) if var is not None else None
+    return _to_scale(var.sqrt()) if var is not None else None
 
 
-def _stddev(args: list[Any]) -> float | None:
+def _stddev(args: list[Any]) -> Decimal | None:
     """Sample standard deviation."""
     var = _variance(args)
-    return math.sqrt(var) if var is not None else None
+    return _to_scale(var.sqrt()) if var is not None else None
 
 
 def _median(args: list[Any]) -> Any:
@@ -202,7 +206,7 @@ def _median(args: list[Any]) -> Any:
 
 
 def _mode(args: list[Any]) -> Any:
-    """Mode (most frequent value) in a list."""
+    """Mode (most frequent value) in a list, the first met of several that are as frequent."""
     if not args or not isinstance(args[0], list):
         return None
     values = [v for v in args[0] if v is not None]
@@ -211,7 +215,7 @@ def _mode(args: list[Any]) -> Any:
     counter = Counter(values)
     max_count = counter.most_common(1)[0][1]
     modes = [v for v, count in counter.items() if count == max_count]
-    return modes[0] if len(modes) == 1 else modes
+    return modes[0]
 
 
 def register(registry: "FunctionRegistry") -> None:

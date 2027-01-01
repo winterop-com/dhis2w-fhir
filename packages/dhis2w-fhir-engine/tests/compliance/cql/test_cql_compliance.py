@@ -238,38 +238,15 @@ def normalize_result(result: Any) -> Any:
     if isinstance(result, (list, tuple)):
         if len(result) == 0:
             return []
-        if len(result) == 1:
-            return normalize_result(result[0])
         return [normalize_result(r) for r in result]
 
     # Handle Decimal
     if isinstance(result, Decimal):
         return result
 
-    # Handle FHIRDateTime - convert to normalized string format
-    if hasattr(result, "year") and hasattr(result, "month") and hasattr(result, "hour"):
-        # FHIRDateTime - format with full precision for comparison
-        parts = [f"{result.year:04d}"]
-        if result.month is not None:
-            parts.append(f"-{result.month:02d}")
-            if result.day is not None:
-                parts.append(f"-{result.day:02d}")
-                # Include time components - let comparison handle precision
-                h = result.hour if result.hour is not None else 0
-                m = result.minute if result.minute is not None else 0
-                s = result.second if result.second is not None else 0
-                ms = result.millisecond if result.millisecond is not None else 0
-                parts.append(f"T{h:02d}:{m:02d}:{s:02d}.{ms:03d}")
-        return "@" + "".join(parts)
-
-    # Handle FHIRDate
-    if hasattr(result, "year") and hasattr(result, "month") and not hasattr(result, "hour"):
-        parts = [f"{result.year:04d}"]
-        if result.month is not None:
-            parts.append(f"-{result.month:02d}")
-            if result.day is not None:
-                parts.append(f"-{result.day:02d}")
-        return "@" + "".join(parts)
+    # A date and a datetime, each to the precision it states
+    if isinstance(result, FHIRDateTime | FHIRDate):
+        return f"@{result}"
 
     # Handle FHIRTime
     if hasattr(result, "hour") and hasattr(result, "minute") and not hasattr(result, "year"):
@@ -524,8 +501,8 @@ def compare_cql_list(actual: Any, expected: str) -> bool:
 def compare_datetime_strings(actual: str, expected: str) -> bool:
     """Compare datetime strings with precision awareness.
 
-    The expected string determines the precision level for comparison.
-    E.g., @2016-06-11T00 means hour precision, @2016-06-11 means day precision.
+    Both have to state the same components, so @2016-06-11 is not @2016-06-11T00. The suite leaves the
+    offset of a timezone out of what it expects, and so does the comparison.
     """
     import re
 
@@ -549,8 +526,8 @@ def compare_datetime_strings(actual: str, expected: str) -> bool:
         act_val = actual_match.group(i)
 
         if exp_val is None:
-            # Expected doesn't have this component, stop comparing
-            break
+            # A value more precise than the expected one says something the suite does not
+            return act_val is None
 
         if act_val is None:
             # Actual doesn't have component but expected does
@@ -673,15 +650,14 @@ def compare_results(actual: Any, expected: Any) -> bool:
         return False
 
     # Handle integer comparison
-    if isinstance(expected, int):
+    if isinstance(expected, int) and not isinstance(expected, bool):
         if isinstance(actual, (int, float, Decimal)):
-            return int(actual) == expected
+            return Decimal(str(actual)) == expected
         return False
 
     # Handle boolean comparison
     if isinstance(expected, bool):
-        boolean_matches: bool = actual == expected
-        return boolean_matches
+        return actual is expected
 
     # Handle string comparison
     if isinstance(expected, str):

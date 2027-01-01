@@ -80,7 +80,7 @@ class TestSelectors:
 
     def test_instance_selector_records_type_name(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("FHIR.Patient { id: 'p1' }") == {
-            "resourceType": "FHIR.Patient",
+            "resourceType": "Patient",
             "id": "p1",
         }
 
@@ -307,8 +307,8 @@ class TestIntervalBuiltins:
     def test_point_from_function_on_unit_interval(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("PointFrom(Interval[3, 3])") == 3
 
-    def test_point_from_function_on_scalar_returns_the_scalar(self, evaluator: CQLEvaluator) -> None:
-        assert evaluator.evaluate_expression("PointFrom(5)") == 5
+    def test_point_from_function_on_a_point_is_null(self, evaluator: CQLEvaluator) -> None:
+        assert evaluator.evaluate_expression("PointFrom(5)") is None
 
     def test_collapse_function_merges_overlapping_intervals(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("Collapse({Interval[1, 3], Interval[2, 5]})")
@@ -381,16 +381,16 @@ class TestKeywordIntervalOperators:
     def test_expand_date_interval_per_month(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("expand Interval[@2020-01-01, @2020-03-01] per month")
         assert result == [
-            CQLInterval(low=FHIRDate(year=2020, month=1, day=1), high=FHIRDate(year=2020, month=1, day=31)),
-            CQLInterval(low=FHIRDate(year=2020, month=2, day=1), high=FHIRDate(year=2020, month=2, day=29)),
-            CQLInterval(low=FHIRDate(year=2020, month=3, day=1), high=FHIRDate(year=2020, month=3, day=1)),
+            FHIRDate(year=2020, month=1),
+            FHIRDate(year=2020, month=2),
+            FHIRDate(year=2020, month=3),
         ]
 
     def test_expand_list_of_date_intervals_per_month(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("expand {Interval[@2020-01-01, @2020-02-01]} per month")
         assert result == [
-            CQLInterval(low=FHIRDate(year=2020, month=1, day=1), high=FHIRDate(year=2020, month=1, day=31)),
-            CQLInterval(low=FHIRDate(year=2020, month=2, day=1), high=FHIRDate(year=2020, month=2, day=1)),
+            CQLInterval(low=FHIRDate(year=2020, month=1), high=FHIRDate(year=2020, month=1)),
+            CQLInterval(low=FHIRDate(year=2020, month=2), high=FHIRDate(year=2020, month=2)),
         ]
 
 
@@ -980,22 +980,18 @@ class TestTimeAndDecimalIntervalExpansion:
 
     def test_expand_time_interval_per_hour(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("expand Interval[@T01:00:00, @T05:00:00] per hour")
-        assert result == [CQLInterval(low=FHIRTime(hour=hour), high=FHIRTime(hour=hour)) for hour in (1, 2, 3, 4, 5)]
+        assert result == [FHIRTime(hour=hour) for hour in (1, 2, 3, 4, 5)]
 
     def test_expand_time_interval_below_the_needed_precision_is_empty(self, evaluator: CQLEvaluator) -> None:
         assert evaluator.evaluate_expression("expand Interval[@T01, @T05] per minute") == []
 
     def test_expand_decimal_interval_by_a_fractional_step(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("Expand(Interval[1.0, 2.0], 0.5)")
-        assert result == [
-            CQLInterval(low=Decimal("1.0"), high=Decimal("1.0")),
-            CQLInterval(low=Decimal("1.5"), high=Decimal("1.5")),
-            CQLInterval(low=Decimal("2.0"), high=Decimal("2.0")),
-        ]
+        assert result == [Decimal("1.0"), Decimal("1.5"), Decimal("2.0")]
 
     def test_expand_an_integer_point_by_a_fractional_step(self, evaluator: CQLEvaluator) -> None:
         result = evaluator.evaluate_expression("Expand(Interval[10, 10], 0.1)")
-        assert [interval.low for interval in result] == [Decimal("10") + Decimal("0.1") * step for step in range(10)]
+        assert result == [Decimal("10") + Decimal("0.1") * step for step in range(10)]
 
 
 class TestConsistentEvaluationClock:

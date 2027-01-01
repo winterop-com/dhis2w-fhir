@@ -202,7 +202,7 @@ class TestExternalLibraryReferences:
         assert result2 == 10
 
         # Verify cache key includes library name
-        cache_key = "Helpers.Ten"
+        cache_key = f"{helper.identifier.id}|{helper.identifier.version or ''}|Ten"
         found, cached = self.context.get_cached_definition(cache_key)
         assert found
         assert cached == 10

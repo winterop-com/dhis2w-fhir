@@ -93,6 +93,7 @@ class CQLContext(EvaluationContext):
         self._library_manager = library_manager
         self._data_source = data_source
         self._plugin_registry = plugin_registry
+        self._evaluated_at: datetime | None = None
 
         # Query alias stack for nested queries
         self._alias_scopes: list[dict[str, Any]] = [{}]
@@ -105,6 +106,13 @@ class CQLContext(EvaluationContext):
 
         # Evaluation stack to detect recursion
         self._eval_stack: set[str] = set()
+
+    @property
+    def evaluated_at(self) -> datetime:
+        """Return the moment `Now()`, `Today()` and `TimeOfDay()` answer with, which is one for the evaluation."""
+        if self._evaluated_at is None:
+            self._evaluated_at = self.now or datetime.now()
+        return self._evaluated_at
 
     @property
     def library(self) -> "CQLLibrary | None":
@@ -251,7 +259,7 @@ class CQLContext(EvaluationContext):
             resource=as_resource_dict(resource) or self.resource,
             root_resource=self.root_resource,
             model=self.model,
-            now=self.now,
+            now=self.evaluated_at,
             reference_resolver=self.reference_resolver,
             library=self._library,
             library_manager=self._library_manager,

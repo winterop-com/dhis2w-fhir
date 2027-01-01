@@ -1,8 +1,10 @@
 """ELM-specific exceptions."""
 
+from ..exceptions import CQLError
 
-class ELMError(Exception):
-    """Base exception for ELM errors."""
+
+class ELMError(CQLError):
+    """Base exception for ELM errors, which are errors of the CQL the ELM stands for."""
 
     def __init__(self, message: str, locator: str | None = None):
         self.locator = locator
