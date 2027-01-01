@@ -2370,8 +2370,14 @@ in phases that stop at the first level to find an error.
   safe where the capture carries an `identifier` and otherwise naming the event to read
   first.
 - **A capture's `identifier` names its event**, so the same submission sent twice lands
-  once and is answered `200`. An "already exists" answer counts only after the event read
-  back holds the same answers; a reused identifier is refused with `409`.
+  once and is answered `200`. An "already exists" answer counts only after everything the
+  capture creates is read back and matches: the person, the enrollment, the place, the date
+  and the answers. A reused identifier is refused with `409`.
+- **An aggregate form lands whole or not at all.** DHIS2 stores the valid values of a set and
+  ignores the rest, so each form is checked with `dryRun=true` before it is committed, and a
+  form holding one bad value stores nothing.
+- **Times and dates go out as DHIS2 stores them.** A `TIME` answer is sent as `hh:mm`, with a
+  note where seconds were answered. A `DATETIME` answer with no time of day is refused.
 - **`GET /facade/delivery`** reports `delivery`, `posts_as`, `waiting`, `retrying`, `refused`,
   `last_attempt_at`, and `last_problem`, so a capture refused after its sender had gone is
   logged and counted rather than left in a directory.
@@ -2887,6 +2893,9 @@ control per R4 item type.
   beside its spool receipts, offering the found person's enrollments in that
   stage's own program alone, since DHIS2 refuses an event filed against another
   program's.
+- **Submit waits for the choice.** While either control is set to find somebody in
+  the instance and nobody is chosen, Submit is off and says why. Searching again
+  lets go of the person, and of the enrollment that belonged to them.
 - **A tracker registration form gains an Enrollment block** stating what the
   submission will file: the enrollment date, the incident date where the
   program declares `D2CollectsIncidentDate`, and the client-minted enrollment

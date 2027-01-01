@@ -512,7 +512,8 @@ sit above the questions - both visible in the screenshot:
   states, which is the last complete one. `Daily`, `Weekly`, `Monthly`,
   `BiMonthly`, `Quarterly`, `SixMonthly` and `Yearly` are counted back through
   the calendar; a week is named by its ISO number and the Monday it opens on,
-  *Week 34, 2026 (starts Mon 17 Aug)*.
+  *Week 34, 2026 (starts Mon 17 Aug)*. DHIS2 numbers the two-month periods of a
+  year 1 to 6, so *March to April 2026* is `202602B`.
 - **Other period** takes any period at all. It opens the identifier box, with
   the type's shape as the placeholder and the worked example beneath it - which
   is what a figure corrected two years later is stated in, and what a period
@@ -590,6 +591,10 @@ all three:
   anyway, naming each such answer. Change it on that person's own record in
   DHIS2, or register a new person instead.
 
+**Choose a different person** lets go of the one chosen. While nobody is chosen
+here, Submit is off and says so: the submission is about the person you pick, and
+never about the one you picked before.
+
 Their existing enrollments are listed underneath, read from the instance -
 program name where this project's guide publishes one, the enrollment's state
 in words, when it began, and where. A completed enrollment carries a warning,
@@ -623,7 +628,8 @@ event does not belong to. A completed enrollment is offered and carries the
 warning it earns: DHIS2 will take the event without complaint, so choosing it
 is deliberate. Choosing one sets both halves of the pair, and both are DHIS2's
 own - a submission built from it imports with no forwarder run standing
-between it and the instance.
+between it and the instance. Until one is chosen, Submit is off: the draft's own
+pair is not used in its place.
 
 A refused submission does not vanish into a toast: the validator's
 OperationOutcome is rendered issue by issue above the buttons, each with its

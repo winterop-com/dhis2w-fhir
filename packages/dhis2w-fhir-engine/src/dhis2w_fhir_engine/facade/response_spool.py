@@ -673,7 +673,7 @@ def _read_receipt(path: Path, lifecycle: ResponseLifecycle) -> StoredReceipt:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except OSError as error:
         raise UnreadableReceiptError(f"{path}: the file cannot be read ({error})") from error
-    except json.JSONDecodeError as error:
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise _MalformedReceiptError(f"not readable as JSON ({error})") from error
     try:
         envelope = StoredResponseEnvelope.model_validate(raw)

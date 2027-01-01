@@ -424,6 +424,11 @@ def _mock_instance(
     }
 
 
+def _committed(route: respx.Route) -> int:
+    """How many posts to `/api/dataValueSets` were commits rather than the check each commit follows."""
+    return sum("dryRun" not in call.request.url.params for call in route.calls)
+
+
 def _accepted_completeness() -> httpx.Response:
     """What `/api/completeDataSetRegistrations` answers when it registered the tuple, verbatim off 2.43.1.
 
@@ -935,7 +940,7 @@ async def test_a_refused_response_never_reaches_dhis2_and_stays_in_the_queue(for
     )
     report = await _forward(forward_project, import_responses=True)
     assert report.spooled == 3
-    assert routes["aggregate"].call_count + routes["tracker"].call_count == 2
+    assert _committed(routes["aggregate"]) + routes["tracker"].call_count == 2
     refused = report.refused
     assert [outcome.response_id for outcome in refused] == ["orphan"]
     assert refused[0].kind == ForwardOutcomeKind.REFUSED
@@ -2034,7 +2039,7 @@ async def test_an_in_progress_report_imports_its_values_and_registers_nothing(fo
     routes = _mock_instance()
     report = await _forward(forward_project, import_responses=True)
 
-    assert routes["aggregate"].call_count == 1
+    assert _committed(routes["aggregate"]) == 1
     assert routes["completeness"].call_count == 0
     assert len(report.completeness_of(ForwardCompletenessKind.NOT_CLAIMED)) == 1
 
@@ -2076,7 +2081,7 @@ async def test_the_registration_can_be_turned_off_for_a_whole_run(forward_projec
     routes = _mock_instance()
     report = await _forward(forward_project, import_responses=True, register_completeness=False)
 
-    assert routes["aggregate"].call_count == 1
+    assert _committed(routes["aggregate"]) == 1
     assert routes["completeness"].call_count == 0
     assert len(report.completeness_of(ForwardCompletenessKind.NOT_REGISTERED)) == 1
 
@@ -3511,3 +3516,52 @@ async def test_a_run_that_registers_nothing_pays_no_owed_claim(one_aggregate_pro
 
     assert report.completeness_retries == ()
     assert routes["completeness"].call_count == attempted
+
+
+def _partly_valid_aggregate() -> httpx.Response:
+    """What 2.43.2 answers a set holding one bad value, dry run or not: a 200, `WARNING`, and the rest counted."""
+    return httpx.Response(
+        200,
+        json={
+            "httpStatus": "OK",
+            "httpStatusCode": 200,
+            "status": "WARNING",
+            "message": "One more conflicts encountered, please check import summary.",
+            "response": {
+                "responseType": "ImportSummary",
+                "status": "WARNING",
+                "importCount": {"imported": 1, "updated": 8, "ignored": 1, "deleted": 0},
+                "conflicts": [{"errorCode": "E8122", "value": "Value #1 value `x` is no valid NUMBER"}],
+                "rejectedIndexes": [1],
+            },
+        },
+    )
+
+
+@respx.mock
+async def test_a_form_with_one_bad_value_stores_none_of_them(forward_project: Path) -> None:
+    """DHIS2 stores the good values of a set and ignores the bad one, so the set is checked before it is sent."""
+    routes = _mock_instance(aggregate_response=_partly_valid_aggregate())
+    report = await _forward(forward_project, import_responses=True)
+
+    assert [dict(call.request.url.params) for call in routes["aggregate"].calls] == [{"dryRun": "true"}]
+    refused = next(outcome for outcome in report.rejected if outcome.target_kind is ConversionTargetKind.DATA_VALUE_SET)
+    assert refused.import_outcome is not None
+    assert (refused.import_outcome.created, refused.import_outcome.updated, refused.import_outcome.ignored) == (
+        0,
+        0,
+        10,
+    )
+    assert "None of this form's values were stored." in (refused.import_outcome.message or "")
+    assert refused.import_outcome.issues[0].error_code == "E8122"
+
+
+@respx.mock
+async def test_a_receipt_that_is_not_utf_8_is_quarantined_and_the_drain_proceeds(forward_project: Path) -> None:
+    """A file of stray bytes is one unreadable receipt, and not the end of every drain."""
+    _mock_instance()
+    (forward_project / RECEIVED_RESPONSES_RELATIVE_PATH / "bytes.json").write_bytes(b"\xff\xfe")
+    report = await _forward(forward_project, import_responses=True)
+    assert [entry.file_name for entry in report.quarantined] == ["bytes.json"]
+    assert "not readable as JSON" in report.quarantined[0].reason
+    assert len(report.accepted) == 2

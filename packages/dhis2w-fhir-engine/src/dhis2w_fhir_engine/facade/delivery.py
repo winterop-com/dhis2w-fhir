@@ -70,9 +70,9 @@ from dhis2w_fhir_engine.facade.forward import (
     claim_completeness,
     configured_coded_answer_mode,
     drain_responses,
-    event_already_holds,
     fetch_value_types,
     only_says_it_exists,
+    payload_already_held,
     post_translation,
     spool_layout,
 )
@@ -391,10 +391,11 @@ class CaptureDeliverer(BaseModel):
         if answer.verdict is ForwardImportVerdict.NONE:
             raise _NoVerdictError(f"DHIS2 answered {answer.http_status} with no verdict about this capture")
         already_held = False
-        if answer.verdict is ForwardImportVerdict.REJECTED and result.event is not None and only_says_it_exists(answer):
-            if not await event_already_holds(poster, result.event):
+        if answer.verdict is ForwardImportVerdict.REJECTED and only_says_it_exists(answer):
+            if await payload_already_held(poster, result):
+                answer, already_held = already_landed(answer), True
+            elif result.event is not None:
                 raise CaptureIdentifierTakenError(result.event.event or "", capture_identifier_label(response))
-            answer, already_held = already_landed(answer), True
         if answer.verdict is ForwardImportVerdict.REJECTED:
             reasons = tuple(issue.line for issue in answer.issues) or (answer.message or "no reason stated",)
             raise CaptureRefusedByInstanceError(answer.http_status or 409, reasons)

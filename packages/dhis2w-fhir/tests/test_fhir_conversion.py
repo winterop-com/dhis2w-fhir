@@ -192,7 +192,7 @@ _TYPED_VALUES = {
     "Dvt0000015a": "district_nurse",
     "Dvt0000016a": "2026-01-05",
     "Dvt0000017a": "2026-01-05T09:30:00",
-    "Dvt0000018a": "09:30:00",
+    "Dvt0000018a": "09:30",
     "Dvt0000019a": "1990-04-01",
     "Dvt0000020a": "https://example.invalid/record/1",
     "Dvt0000021a": "[12.3,45.6]",
@@ -569,7 +569,7 @@ def test_every_value_type_round_trips_to_the_dhis2_value_the_instance_stores() -
         ("Dvt0000011a", "Referred by the district hospital"),
         ("Dvt0000016a", "2026-01-05"),
         ("Dvt0000017a", "2026-01-05T09:30:00"),
-        ("Dvt0000018a", "09:30:00"),
+        ("Dvt0000018a", "09:30"),
         ("Dvt0000019a", "1990-04-01"),
         ("Dvt0000020a", "https://example.invalid/record/1"),
         ("Dvt0000021a", "[12.3,45.6]"),
@@ -1950,3 +1950,33 @@ def test_a_registration_and_its_stage_event_agree_on_the_pair_they_name() -> Non
     assert stage.event is not None
     assert registration.tracked_entity.trackedEntity == stage.event.trackedEntity
     assert _enrollment(registration).enrollment == stage.event.enrollment  # type: ignore[attr-defined]
+
+
+def test_a_time_answered_to_the_second_is_sent_to_the_minute_and_says_so() -> None:
+    """DHIS2 stores a time of day as `hh:mm` and refuses one carrying seconds."""
+    document = _with_answers(
+        _document(_typed_response(), [_TYPED_PROGRAM]),
+        "Dvt0000018a",
+        [QuestionnaireResponseAnswer(valueTime="09:30:45")],
+    )
+    result = translate_response(document, _context([_TYPED_PROGRAM]))
+    assert _values(result)["Dvt0000018a"] == "09:30"
+    assert ConversionNoteCategory.SECONDS_DROPPED in _note_categories(result)
+
+
+def test_a_time_on_the_minute_loses_nothing_and_says_nothing() -> None:
+    """R4 requires the seconds, so a zero is how a client spells a whole minute."""
+    assert ConversionNoteCategory.SECONDS_DROPPED not in _note_categories(_translate_typed())
+
+
+@pytest.mark.parametrize("answered", ["2026", "2026-01", "2026-01-05"])
+def test_a_datetime_answer_with_no_time_of_day_is_refused(answered: str) -> None:
+    """R4 allows a partial `dateTime` and DHIS2 stores none, so the submitter hears it before DHIS2 does."""
+    document = _with_answers(
+        _document(_typed_response(), [_TYPED_PROGRAM]),
+        "Dvt0000017a",
+        [QuestionnaireResponseAnswer(valueDateTime=answered)],
+    )
+    result = translate_response(document, _context([_TYPED_PROGRAM]))
+    assert [refusal.category for refusal in result.refusals] == [ConversionRefusalCategory.UNSUPPORTED_ANSWER_VALUE]
+    assert "no time of day" in result.refusals[0].reason

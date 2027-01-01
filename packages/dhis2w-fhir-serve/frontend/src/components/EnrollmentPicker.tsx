@@ -249,7 +249,7 @@ function InstanceOffer({
     /** The register resource type the search reads - the form's own `subjectType`. */
     resource: string
     selected: EnrollmentOption | null
-    onChange: (option: EnrollmentOption) => void
+    onChange: (option: EnrollmentOption | null) => void
 }) {
     const [patient, setPatient] = useState<PatientProjection | null>(null)
     const enrollments = usePatientEnrollments(patient?.trackedEntityUid ?? null)
@@ -271,7 +271,17 @@ function InstanceOffer({
                 <div className="grid gap-2">
                     <ChosenPerson person={patient} />
                     <div>
-                        <Button type="button" variant="outline" size="sm" onClick={() => setPatient(null)}>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                                // The enrollment goes with the person it belongs to: left chosen, the
+                                // event would be filed for somebody no longer on the screen.
+                                setPatient(null)
+                                onChange(null)
+                            }}
+                        >
                             Choose a different person
                         </Button>
                     </div>

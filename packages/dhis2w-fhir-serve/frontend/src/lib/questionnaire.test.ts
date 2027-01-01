@@ -1149,6 +1149,9 @@ describe('what counts as an answer', () => {
         expect(slotAnswer(decimal!, { text: '58.3', coding: null, reference: null })).toEqual({ valueDecimal: 58.3 })
         expect(slotAnswer(decimal!, { text: '', coding: null, reference: null })).toBeNull()
         expect(slotAnswer(decimal!, { text: 'banana', coding: null, reference: null })).toBeNull()
+        for (const text of ['0x10', '0b11', 'Infinity', '1e999']) {
+            expect(slotAnswer(decimal!, { text, coding: null, reference: null })).toBeNull()
+        }
         expect(slotAnswer(date!, { text: '2026-07-22', coding: null, reference: null })).toEqual({ valueDate: '2026-07-22' })
     })
 
@@ -1158,6 +1161,9 @@ describe('what counts as an answer', () => {
 
         expect(slotAnswer(visitNumber!, { text: '3', coding: null, reference: null })).toEqual({ valueInteger: 3 })
         expect(slotAnswer(visitNumber!, { text: '3.5', coding: null, reference: null })).toBeNull()
+        for (const text of ['0x10', '9007199254740993']) {
+            expect(slotAnswer(visitNumber!, { text, coding: null, reference: null })).toBeNull()
+        }
     })
 
     it('holds false as an answer, and nothing as none', () => {
@@ -2644,9 +2650,9 @@ describe('the recent periods a form offers', () => {
     it('bands a two-month period on the odd month DHIS2 numbers it by', () => {
         const offered = recentPeriods('BiMonthly', A_WEDNESDAY)
         expect(offered).toHaveLength(9)
-        expect(offered[0]).toEqual({ iso: '202607B', label: 'July to August 2026' })
-        expect(offered[1]).toEqual({ iso: '202605B', label: 'May to June 2026' })
-        expect(offered[4]?.iso).toBe('202511B')
+        expect(offered[0]).toEqual({ iso: '202604B', label: 'July to August 2026' })
+        expect(offered[1]).toEqual({ iso: '202603B', label: 'May to June 2026' })
+        expect(offered[4]?.iso).toBe('202506B')
     })
 
     it('counts quarters, half-years and years in what each of them measures', () => {

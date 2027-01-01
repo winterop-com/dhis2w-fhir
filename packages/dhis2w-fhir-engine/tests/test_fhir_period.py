@@ -198,3 +198,9 @@ def test_recent_periods_names_the_newest_completed_periods(
 def test_recent_periods_answers_nothing_it_cannot_enumerate(period_type: str, count: int) -> None:
     """An unregistered period type or a non-positive count yields nothing rather than raising."""
     assert recent_periods(period_type, count, datetime.date(2026, 8, 2)) == []
+
+
+def test_a_period_outside_the_calendar_is_a_value_error() -> None:
+    """Callers refuse a capture on `ValueError`, so a week starting before year 1 has to raise that one."""
+    with pytest.raises(ValueError, match="not a DHIS2 ISO period"):
+        parse_period("0001SunW1")

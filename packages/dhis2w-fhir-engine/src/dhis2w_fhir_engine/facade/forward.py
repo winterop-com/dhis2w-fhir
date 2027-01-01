@@ -20,7 +20,7 @@ from dhis2w_client.generated.v43.oas import (
     TrackerImportError,
     TrackerImportReport,
 )
-from dhis2w_client.generated.v43.tracker import TrackerEvent
+from dhis2w_client.generated.v43.tracker import TrackerAttribute, TrackerEnrollment, TrackerEvent, TrackerTrackedEntity
 from dhis2w_client.v43.aggregate import CompleteDataSetRegistration, CompleteDataSetRegistrations
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -89,7 +89,7 @@ from dhis2w_fhir_engine.facade.spool import (
 from dhis2w_fhir_engine.facade.store import COMPILED_RESOURCES_RELATIVE_PATH
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
     from contextlib import AbstractAsyncContextManager
 
     from dhis2w_client import Dhis2Client
@@ -162,8 +162,17 @@ _ALREADY_EXISTS_CODES = frozenset({"E1002", "E1030", "E1080"})
 #: What an import report says where an earlier send of the same capture landed, and only its answer was lost.
 _ALREADY_LANDED_MESSAGE = "DHIS2 already holds this capture: an earlier send of it landed"
 
+#: What a refused form's report says about the values in it DHIS2 had no objection to.
+_NOTHING_STORED_MESSAGE = "None of this form's values were stored."
+
 #: What reading back an event a capture names asks DHIS2 for: enough to tell one submission from another.
-_HELD_EVENT_FIELDS = "event,programStage,orgUnit,occurredAt,dataValues[dataElement,value]"
+_HELD_EVENT_FIELDS = "event,programStage,enrollment,trackedEntity,orgUnit,occurredAt,dataValues[dataElement,value]"
+
+#: What reading back an enrollment asks for. Its attributes are the program's own, whoever the person is.
+_HELD_ENROLLMENT_FIELDS = "enrollment,trackedEntity,program,orgUnit,enrolledAt,attributes[attribute,value]"
+
+#: What reading back a person asks for.
+_HELD_TRACKED_ENTITY_FIELDS = "trackedEntity,trackedEntityType,orgUnit,attributes[attribute,value]"
 
 #: The status an accepted import report carries.
 _ACCEPTED_IMPORT_STATUS = "OK"
@@ -1089,6 +1098,8 @@ async def _post_translations(
         else:
             try:
                 imported = await post_translation(client, result, dry_run=dry_run)
+                if only_says_it_exists(imported) and await payload_already_held(client, result):
+                    imported = already_landed(imported)
             except (Dhis2ApiError, AuthenticationError, httpx2.HTTPError) as error:
                 return _PostedPayloads(
                     imports=imports,
@@ -1107,8 +1118,6 @@ async def _post_translations(
                     filing_issues=tuple(issues),
                     stopped=_non_verdict_stop(entry, imported),
                 )
-            if only_says_it_exists(imported) and await _earlier_send_landed(client, entry, result):
-                imported = already_landed(imported)
             imports[entry.response_id] = imported
             if cells and imported.is_accepted:
                 if already_sent:
@@ -1155,21 +1164,104 @@ def already_landed(imported: ForwardImportOutcome) -> ForwardImportOutcome:
 
 
 async def event_already_holds(reader: ImportPoster, event: TrackerEvent) -> bool:
-    """Whether the event DHIS2 holds under this payload's UID is this payload: same stage, unit, date and values.
+    """Whether the event DHIS2 holds under this payload's UID is this payload: its person, stage, unit, date and values.
 
     "Already exists" says only that the UID is taken. A client sending one submission twice names the same UID with the
     same answers, and a client reusing an `identifier` for another submission names it with different ones, and only
     the first is an earlier send landing. Counting the second as delivered would tell a submitter DHIS2 has a capture
-    it never received, so an event that differs, or that cannot be read back, is not this one.
+    it never received, so an event that differs, or that DHIS2 will not show, is not this one. An instance that
+    fails to answer has said neither, and raises.
     """
     if event.event is None:
         return False
-    try:
-        held = await reader.get_raw(f"/api/tracker/events/{event.event}", params={"fields": _HELD_EVENT_FIELDS})
-        stored = TrackerEvent.model_validate(held)
-    except (Dhis2ClientError, httpx2.HTTPError, ValidationError):
+    stored = await _read_held(reader, f"/api/tracker/events/{event.event}", _HELD_EVENT_FIELDS, TrackerEvent)
+    return stored is not None and _EventFingerprint.of(event).found_in(_EventFingerprint.of(stored))
+
+
+async def payload_already_held(reader: ImportPoster, result: ConversionResult) -> bool:
+    """Whether DHIS2 holds everything this tracker payload creates, which is what "already exists" alone never says.
+
+    DHIS2 answers a registration naming a person it holds with "already exists" and creates nothing, the new
+    enrollment inside it included. So every object the payload names is read back and compared, and one that is
+    missing or different means this capture did not land.
+    """
+    if result.event is not None:
+        return await event_already_holds(reader, result.event)
+    if result.enrollment is not None:
+        return await _enrollment_already_held(reader, result.enrollment)
+    if result.tracked_entity is None or result.tracked_entity.trackedEntity is None:
         return False
-    return _EventFingerprint.of(event).found_in(_EventFingerprint.of(stored))
+    person = result.tracked_entity
+    stored = await _read_held(
+        reader,
+        f"/api/tracker/trackedEntities/{person.trackedEntity}",
+        _HELD_TRACKED_ENTITY_FIELDS,
+        TrackerTrackedEntity,
+        program=next((enrollment.program for enrollment in person.enrollments or ()), None),
+    )
+    if (
+        stored is None
+        or person.trackedEntityType not in (None, stored.trackedEntityType)
+        or person.orgUnit not in (None, stored.orgUnit)
+        or not _attribute_values(person.attributes) <= _attribute_values(stored.attributes)
+    ):
+        return False
+    for enrollment in person.enrollments or ():
+        if not await _enrollment_already_held(reader, enrollment, tracked_entity=person.trackedEntity):
+            return False
+    return True
+
+
+async def _enrollment_already_held(
+    reader: ImportPoster, enrollment: TrackerEnrollment, *, tracked_entity: str | None = None
+) -> bool:
+    """Whether DHIS2 holds this enrollment: same person, program, unit, enrollment date and attribute values."""
+    if enrollment.enrollment is None:
+        return False
+    stored = await _read_held(
+        reader, f"/api/tracker/enrollments/{enrollment.enrollment}", _HELD_ENROLLMENT_FIELDS, TrackerEnrollment
+    )
+    return (
+        stored is not None
+        and (enrollment.trackedEntity or tracked_entity) in (None, stored.trackedEntity)
+        and enrollment.program in (None, stored.program)
+        and enrollment.orgUnit in (None, stored.orgUnit)
+        and _day_of(enrollment, "enrolledAt") in ("", _day_of(stored, "enrolledAt"))
+        and _attribute_values(enrollment.attributes) <= _attribute_values(stored.attributes)
+    )
+
+
+async def _read_held[HeldT: BaseModel](
+    reader: ImportPoster, path: str, fields: str, wire_shape: type[HeldT], *, program: str | None = None
+) -> HeldT | None:
+    """Read back one object DHIS2 says it holds, or None where it will not show one of that shape.
+
+    A person's program attributes are only shown to a read naming the program. A server error is raised: it is no
+    answer about the object, and taking it for one would file a capture that landed as one DHIS2 refused.
+    """
+    params = {"fields": fields} if program is None else {"fields": fields, "program": program}
+    try:
+        return wire_shape.model_validate(await reader.get_raw(path, params=params))
+    except Dhis2ApiError as error:
+        if error.status_code >= _SERVER_ERROR_STATUS:
+            raise
+        return None
+    except ValidationError:
+        return None
+
+
+def _attribute_values(attributes: Iterable[TrackerAttribute] | None) -> frozenset[tuple[str, str]]:
+    """Every attribute value one tracker object states, by attribute, in the form two spellings of it share."""
+    return frozenset(
+        (attribute.attribute or "", _comparable_value(attribute.value))
+        for attribute in attributes or ()
+        if attribute.value not in (None, "")
+    )
+
+
+def _day_of(tracker_object: BaseModel, field: str) -> str:
+    """The calendar day one tracker object's timestamp falls on, or an empty string where it states none."""
+    return str(tracker_object.model_dump(mode="json", include={field}).get(field) or "")[:10]
 
 
 class _EventFingerprint(BaseModel):
@@ -1178,6 +1270,8 @@ class _EventFingerprint(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     program_stage: str | None
+    enrollment: str | None
+    tracked_entity: str | None
     organisation_unit: str | None
     occurred_on: str
     values: frozenset[tuple[str, str]]
@@ -1190,6 +1284,8 @@ class _EventFingerprint(BaseModel):
         """
         return (
             self.program_stage in (None, held.program_stage)
+            and self.enrollment in (None, held.enrollment)
+            and self.tracked_entity in (None, held.tracked_entity)
             and self.organisation_unit in (None, held.organisation_unit)
             and self.occurred_on in ("", held.occurred_on)
             and self.values == held.values
@@ -1197,12 +1293,13 @@ class _EventFingerprint(BaseModel):
 
     @classmethod
     def of(cls, event: TrackerEvent) -> _EventFingerprint:
-        """Reduce one event to its stage, organisation unit, date and answered values."""
-        occurred = event.model_dump(mode="json", include={"occurredAt"}).get("occurredAt") or ""
+        """Reduce one event to its stage, enrollment, person, organisation unit, date and answered values."""
         return cls(
             program_stage=event.programStage,
+            enrollment=event.enrollment,
+            tracked_entity=event.trackedEntity,
             organisation_unit=event.orgUnit,
-            occurred_on=str(occurred)[:10],
+            occurred_on=_day_of(event, "occurredAt"),
             values=frozenset(
                 (value.dataElement or "", _comparable_value(value.value))
                 for value in event.dataValues or ()
@@ -1219,17 +1316,6 @@ def _comparable_value(value: str | None) -> str:
     except InvalidOperation:
         return text
     return format(number.normalize(), "f") if number.is_finite() else text
-
-
-async def _earlier_send_landed(reader: ImportPoster, entry: SpooledResponse, result: ConversionResult) -> bool:
-    """Whether an "already exists" answer is this receipt's own earlier send landing rather than a refusal.
-
-    An event is read back and compared, because its UID can come from an `identifier` another submission reused. Any
-    other payload carries this receipt's own identity, so it counts only for a receipt this server held for retry.
-    """
-    if result.event is not None:
-        return await event_already_holds(reader, result.event)
-    return entry.held_for_retry
 
 
 def _owed_claim_outcome(
@@ -1700,7 +1786,12 @@ def _post_order(result: ConversionResult) -> int:
 
 
 async def post_translation(client: ImportPoster, result: ConversionResult, *, dry_run: bool) -> ForwardImportOutcome:
-    """Post one translated payload to the endpoint its target kind names, and project DHIS2's answer."""
+    """Post one translated payload to the endpoint its target kind names, and project DHIS2's answer.
+
+    A data value set is checked before it is committed. `/api/dataValueSets` stores the values it accepts and ignores
+    the rest, so posting a form holding one bad value would store part of it and answer with a refusal. The check
+    names every conflict and stores nothing, and only a form it takes whole is committed.
+    """
     payload = result.payload
     if payload is None or result.target_kind is None:
         # `ConversionResult.payload` answers None for a refused response alone, and a refused response
@@ -1708,11 +1799,35 @@ async def post_translation(client: ImportPoster, result: ConversionResult, *, dr
         raise ValueError("a translated result carries no payload at all")
     body = payload.model_dump(by_alias=True, exclude_none=True, mode="json")
     if result.target_kind is ConversionTargetKind.DATA_VALUE_SET:
-        aggregate_params = dict(_DATA_VALUE_SETS_DRY_RUN_PARAMS) if dry_run else {}
-        return _aggregate_import_outcome(await _post_body(client, _DATA_VALUE_SETS_PATH, body, aggregate_params))
+        checked = _aggregate_import_outcome(
+            await _post_body(client, _DATA_VALUE_SETS_PATH, body, dict(_DATA_VALUE_SETS_DRY_RUN_PARAMS))
+        )
+        if dry_run:
+            return checked
+        if not checked.is_accepted:
+            return _nothing_stored(checked) if checked.report_recognised else checked
+        return _aggregate_import_outcome(await _post_body(client, _DATA_VALUE_SETS_PATH, body, {}))
     tracker_params = {**_TRACKER_PARAMS, **(_TRACKER_DRY_RUN_PARAMS if dry_run else {})}
     bundle = {_TRACKER_KEYS_BY_TARGET_KIND[result.target_kind]: [body]}
     return _tracker_import_outcome(await _post_body(client, _TRACKER_PATH, bundle, tracker_params))
+
+
+def _nothing_stored(checked: ForwardImportOutcome) -> ForwardImportOutcome:
+    """A refused check as the outcome of the whole form: every value ignored, whatever the check would have stored.
+
+    The counts of a check say what a commit would do, and no commit follows this one.
+    """
+    summary = checked.data_value_summary
+    return checked.model_copy(
+        update={
+            "message": " ".join(part for part in (checked.message, _NOTHING_STORED_MESSAGE) if part),
+            "created": 0,
+            "updated": 0,
+            "deleted": 0,
+            "ignored": checked.created + checked.updated + checked.ignored + checked.deleted,
+            "data_value_summary": None if summary is None else summary.model_copy(update={"importCount": None}),
+        }
+    )
 
 
 async def _post_body(

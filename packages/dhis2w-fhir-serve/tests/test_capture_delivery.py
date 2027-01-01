@@ -133,6 +133,11 @@ def _receipts_on_disk(project: FhirProject) -> list[str]:
     )
 
 
+def _committed(route: respx.Route) -> int:
+    """How many posts were commits rather than the check each commit follows."""
+    return sum("dryRun" not in call.request.url.params for call in route.calls)
+
+
 def _stated(answer: httpx2.Response) -> str:
     """What the first issue of an answer says."""
     return str(answer.json()["issue"][0]["diagnostics"])
@@ -371,7 +376,7 @@ async def test_what_a_server_found_does_not_hold_up_a_new_capture(
         async with _serving(_service(capture_project, monkeypatch)) as client:
             answer = await _capture(client)
     assert answer.status_code == 201
-    assert posted.call_count == 1
+    assert _committed(posted) == 1
     assert sorted(path.split("/")[0] for path in _receipts_on_disk(capture_project)) == ["forwarded", "received"]
 
 
@@ -749,7 +754,7 @@ async def test_a_refused_overwrite_is_answered_at_once_and_sends_nothing(
             second = await _capture(client)
     assert first.status_code == 201
     assert second.status_code == 409
-    assert posted.call_count == 1
+    assert _committed(posted) == 1
     assert "already sent to DHIS2" in _stated(second)
     assert len(_receipts_on_disk(capture_project)) == 1
 
@@ -768,7 +773,7 @@ async def test_a_refused_overwrite_holds_when_posting_as_the_caller_too(
             second = await _capture(client, authorization=_CALLER)
     assert first.status_code == 201
     assert second.status_code == 409
-    assert posted.call_count == 1
+    assert _committed(posted) == 1
 
 
 async def test_an_allowed_overwrite_names_what_it_replaced(
