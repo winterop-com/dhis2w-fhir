@@ -428,3 +428,13 @@ def test_the_operation_is_declared_on_the_person_register(
     summary = ("summary", "http://hl7.org/fhir/uv/ips/OperationDefinition/summary")
     assert (summary in operations.get("Patient", [])) is declared
     assert summary not in operations.get("Specimen", [])
+
+
+@pytest.mark.parametrize("status", ["SCHEDULE", "OVERDUE", "SKIPPED"])
+async def test_a_visit_that_has_not_taken_place_gave_no_dose(summary_client: httpx2.AsyncClient, status: str) -> None:
+    """A planned event can hold values already, and none of them was given."""
+    _routes(_event("EvPostnat01") | {"status": status})
+
+    document = (await summary_client.get(f"/Patient/{_PERSON_UID}/$summary")).json()
+
+    assert [entry for entry in document["entry"] if entry["resource"]["resourceType"] == "Immunization"] == []

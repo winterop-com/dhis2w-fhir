@@ -623,6 +623,16 @@ class UnsupportedFormatError(ServeError):
         self.stated_format = stated_format
 
 
+class EvaluatorBusyError(ServeError):
+    """Every evaluation worker is taken, or none could be started."""
+
+    status_code = 503
+    issue_code = "exception"
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(f"this server cannot evaluate this now: {problem}. Try again in a moment")
+
+
 class UnsupportedMediaTypeError(ServeError):
     """The request body is declared in a media type this server does not read."""
 

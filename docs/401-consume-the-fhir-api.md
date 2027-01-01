@@ -1328,6 +1328,10 @@ this project's own,
 `https://winterop-com.github.io/dhis2w/fhir/OperationDefinition/serve-evaluate`,
 and this page is where it is defined.
 
+An evaluation runs for 10 seconds at most, in a process of its own. One that needs longer is
+stopped and answers a diagnostic saying so, and a server already running two with eight waiting
+answers 503.
+
 The input is a `Parameters` resource:
 
 | Parameter | Type | What it is |

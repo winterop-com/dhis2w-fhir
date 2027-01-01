@@ -27,6 +27,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+from dhis2w_fhir_engine.facade.api.body_limit import BodyLimitMiddleware
 from dhis2w_fhir_engine.facade.api.error_handlers import register_error_handlers
 from dhis2w_fhir_engine.facade.api.request_log import RequestLogMiddleware
 from dhis2w_fhir_engine.facade.api.runtime import attach_serve_runtime
@@ -83,6 +84,7 @@ def create_app(settings: ServeSettings) -> FastAPI:
         lifespan=_lifespan,
     )
     app.state.settings = settings
+    app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(RequestLogMiddleware)
     register_error_handlers(app)
     register_routes(

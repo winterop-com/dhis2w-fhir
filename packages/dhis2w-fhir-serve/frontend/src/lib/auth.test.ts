@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+    holdWork,
     authSnapshot,
     basicAuthorization,
     bearerAuthorization,
@@ -339,5 +340,44 @@ describe('the shared store', () => {
 })
 
 function stateWith(over: Partial<AuthState>): AuthState {
-    return { posture: null, issuer: null, authorization: null, identity: null, refused: false, ...over }
+    return { posture: null, issuer: null, authorization: null, identity: null, refused: false, session: 0, resumes: null, ...over }
 }
+
+describe('work kept behind a refused credential', () => {
+    it('is shown again to the person it belongs to', () => {
+        signIn(basicAuthorization('clerk', 'secret'), 'clerk')
+        const before = authSnapshot().session
+        holdWork(true)
+        reportUnauthenticated()
+        reportUnauthenticated()
+
+        expect(authSnapshot().resumes).toEqual({ identity: 'clerk' })
+
+        signIn(basicAuthorization('clerk', 'renewed'), 'clerk')
+        expect(authSnapshot().session).toBe(before)
+        expect(authSnapshot().resumes).toBeNull()
+        holdWork(false)
+    })
+
+    it('is not shown to anybody else', () => {
+        signIn(basicAuthorization('clerk', 'secret'), 'clerk')
+        const before = authSnapshot().session
+        holdWork(true)
+        reportUnauthenticated()
+        signIn(basicAuthorization('nurse', 'secret'), 'nurse')
+
+        expect(authSnapshot().session).not.toBe(before)
+        holdWork(false)
+    })
+
+    it('is let go by signing out', () => {
+        signIn(basicAuthorization('clerk', 'secret'), 'clerk')
+        holdWork(true)
+        const before = authSnapshot().session
+        signOut()
+
+        expect(authSnapshot().resumes).toBeNull()
+        expect(authSnapshot().session).not.toBe(before)
+        holdWork(false)
+    })
+})

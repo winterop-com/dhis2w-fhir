@@ -470,13 +470,13 @@ JWT_UNFORWARDED_REGISTER_DESCRIPTION = (
 
 #: What each scope adds about how much of the surface the posture covers.
 WRITE_SCOPE_DESCRIPTION = (
-    "Credentials are required to create a QuestionnaireResponse. Every read, every search, this "
-    "document, and both operations are served without them."
+    "Credentials are required to create, read, or search a QuestionnaireResponse, to read or search the "
+    "register, and to evaluate an expression. This document and the published guide are served without them."
 )
 DHIS2_WRITE_SCOPE_DESCRIPTION = (
-    "Credentials are required to create a QuestionnaireResponse, and to read or search the register, "
-    "which is answered under the credentials of whoever asks. This document, every read of the "
-    "published guide, and both operations are served without them."
+    "Credentials are required to create, read, or search a QuestionnaireResponse, to evaluate an "
+    "expression, and to read or search the register, which is answered under the credentials of whoever "
+    "asks. This document and the published guide are served without them."
 )
 ALL_SCOPE_DESCRIPTION = "Credentials are required for every interaction except reading this document."
 
@@ -695,12 +695,9 @@ def _implementation_description(settings: ServeSettings) -> str:
 
 
 def _scope_description(posture: ServeAuth, scope: ServeAuthScope) -> str:
-    """How much of the surface a posture covers, with the one line the `dhis2` posture makes untrue.
+    """How much of the surface a posture covers, and under `dhis2` whose credentials the register is read under.
 
-    `write` leaves reads open, and under every other posture that is the whole of it. Under `dhis2`
-    a register read is answered under the caller's own DHIS2 authorization, so it asks for
-    credentials in either scope - saying "every read is served without them" would be a promise this
-    server does not keep.
+    `write` leaves the published guide open and nothing that holds somebody's data.
     """
     if scope is not ServeAuthScope.WRITE:
         return ALL_SCOPE_DESCRIPTION

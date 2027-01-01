@@ -44,6 +44,7 @@ from dhis2w_fhir_engine.facade.evaluation import (
     RegisteredEntityContext,
     StoredResourceContext,
 )
+from dhis2w_fhir_engine.facade.register.filtering import ATTRIBUTE_FILTER_PARAMETER
 from dhis2w_fhir_engine.r4.resources import (
     Bundle,
     CapabilityStatement,
@@ -289,9 +290,11 @@ class ResourceQuery(BaseModel):
             (_CANONICAL_SEARCH_PARAMETER, self.urls),
             ("identifier", self.identifiers),
             ("_tag", self.tags),
-            ("d2-attribute", self.attribute_filters),
+            (ATTRIBUTE_FILTER_PARAMETER, self.attribute_filters),
         ):
-            if values:
+            if name == ATTRIBUTE_FILTER_PARAMETER:
+                pairs.extend((name, value) for value in values)
+            elif values:
                 pairs.append((name, ",".join(values)))
         for name, value in (("questionnaire", self.questionnaire), ("_content", self.text), ("page", self.page)):
             if value is not None:

@@ -43,6 +43,9 @@ from dhis2w_client.errors import Dhis2ApiError
 from dhis2w_client.generated.v43.oas import TrackerEnrollment, TrackerTrackedEntity
 from pydantic import BaseModel, ConfigDict
 
+from dhis2w_fhir_engine.facade.refusals import BadSearchError
+from dhis2w_fhir_engine.facade.register.filtering import escaped_filter_value
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -59,9 +62,10 @@ _DHIS2_UID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9]{10}$")
 #: The org-unit scope every search runs under - as wide as the requesting user may see (DHIS2_ISSUES.md 74).
 SEARCH_ORG_UNIT_MODE = "ACCESSIBLE"
 
-#: How many rows one identifier lookup will carry back. An identifier is meant to name one entity;
-#: a page this size is enough to show a client that its instance disagrees.
+#: How many rows one page of an identifier lookup carries, and how many pages one lookup reads. An
+#: identifier is meant to name one entity, so a value more entities than this hold is refused as one.
 SEARCH_PAGE_SIZE = 50
+SEARCH_PAGE_LIMIT = 10
 
 #: The projection every read asks for. Named in full because the endpoint's default omits the
 #: enrollments and the attribute values they carry - see this module's docstring, point 4.
@@ -291,24 +295,36 @@ async def search_tracked_entities(
 ) -> list[TrackerTrackedEntity]:
     """Find every tracked entity of one type whose attribute holds one exact value.
 
-    A type the instance does not hold matches nothing, not a refusal.
+    A type the instance does not hold matches nothing, not a refusal. Every page is read, so the
+    answer is the whole match set; a value that more than `SEARCH_PAGE_LIMIT` pages of entities hold
+    names nobody and is refused.
     """
-    try:
-        raw = await reader.get_raw(
-            TRACKED_ENTITIES_PATH,
-            params={
-                "trackedEntityType": tracked_entity_type_uid,
-                "filter": f"{attribute_uid}:eq:{value}",
-                "orgUnitMode": SEARCH_ORG_UNIT_MODE,
-                "fields": TRACKED_ENTITY_FIELDS,
-                "pageSize": SEARCH_PAGE_SIZE,
-            },
-        )
-    except Dhis2ApiError as error:
-        if _is_unknown_type_refusal(error):
-            return []
-        raise
-    return TrackedEntitiesPage.model_validate(raw).trackedEntities
+    found: list[TrackerTrackedEntity] = []
+    for page in range(1, SEARCH_PAGE_LIMIT + 1):
+        try:
+            raw = await reader.get_raw(
+                TRACKED_ENTITIES_PATH,
+                params={
+                    "trackedEntityType": tracked_entity_type_uid,
+                    "filter": f"{attribute_uid}:eq:{escaped_filter_value(value)}",
+                    "orgUnitMode": SEARCH_ORG_UNIT_MODE,
+                    "fields": TRACKED_ENTITY_FIELDS,
+                    "page": page,
+                    "pageSize": SEARCH_PAGE_SIZE,
+                },
+            )
+        except Dhis2ApiError as error:
+            if _is_unknown_type_refusal(error):
+                return []
+            raise
+        rows = TrackedEntitiesPage.model_validate(raw).trackedEntities
+        found.extend(rows)
+        if len(rows) < SEARCH_PAGE_SIZE:
+            return found
+    raise BadSearchError(
+        f"more than {SEARCH_PAGE_SIZE * SEARCH_PAGE_LIMIT} entities hold this identifier value, so it names "
+        f"nobody; search by attribute with `d2-attribute`, which pages"
+    )
 
 
 #: The other two tracker collections, and what a sync poll asks each of them for.

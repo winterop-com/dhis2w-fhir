@@ -39,6 +39,7 @@ side of every boundary, and a minute of leeway is the standard allowance for tha
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
@@ -46,6 +47,8 @@ import httpx2
 from dhis2w_core.oauth2_preflight import DISCOVERY_PATH, OidcDiscovery
 from dhis2w_fhir_engine.facade.api.auth import TokenRefusedError, VerifiedToken
 from dhis2w_fhir_engine.facade.config import ServeJwtConfig
+from dhis2w_fhir_engine.facade.log import LOGGER_NAME
+from dhis2w_fhir_engine.facade.refusals import UpstreamError
 from joserfc import jwt as jose_jwt
 from joserfc.errors import BadSignatureError, InvalidKeyIdError, JoseError, MissingKeyError
 from joserfc.jwk import KeySet
@@ -62,6 +65,8 @@ JWKS_DEFAULT_CACHE_SECONDS = 3600.0
 
 #: The shortest interval between two refetches an unknown `kid` forces, so a bad `kid` is not a lever.
 JWKS_REFETCH_FLOOR_SECONDS = 60.0
+
+logger = logging.getLogger(LOGGER_NAME)
 
 #: How long this server waits for the issuer to answer either of its two documents.
 ISSUER_TIMEOUT_SECONDS = 10.0
@@ -158,7 +163,16 @@ class JwtVerifier(BaseModel):
             return held
         if force:
             self.forced_at = now
-        fetched = await fetch_published_keys(self.jwks_uri)
+        try:
+            fetched = await fetch_published_keys(self.jwks_uri)
+        except OidcIssuerUnavailableError as error:
+            if held is None or force:
+                raise UpstreamError(
+                    f"this server could not read the keys `{self.issuer}` signs its tokens with ({error})"
+                ) from error
+            # The keys held are the last ones the issuer published, and they stay good through its outage.
+            logger.warning("keeping the keys %s published earlier: %s", self.issuer, error)
+            fetched = held.model_copy(update={"expires_at": now + JWKS_REFETCH_FLOOR_SECONDS})
         self.held = fetched
         return fetched
 
@@ -205,7 +219,7 @@ class JwtVerifier(BaseModel):
         registry that always required it would refuse every issuer that mints audience-less tokens.
         """
         required: dict[str, ClaimsOption] = {
-            "iss": {"essential": True, "value": self.issuer},
+            "iss": {"essential": True, "values": [self.issuer, f"{self.issuer}/"]},
             "exp": {"essential": True},
         }
         if self.config.audience is not None:

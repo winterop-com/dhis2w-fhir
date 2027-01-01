@@ -359,7 +359,7 @@ class ResponseSpool(BaseModel):
         """
         for lifecycle in ResponseLifecycle:
             path = self.directory_for(lifecycle) / f"{response_id}.json"
-            if not path.is_file():
+            if path.name.endswith((IMPORT_REPORT_SUFFIX, REFUSAL_RECORD_SUFFIX)) or not path.is_file():
                 continue
             try:
                 return _read_receipt(path, lifecycle)

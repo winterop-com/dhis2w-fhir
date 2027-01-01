@@ -329,7 +329,7 @@ def test_each_scope_says_how_much_of_the_surface_the_posture_covers(compiled_pro
     write = _security(compiled_project, ServeAuth.TOKEN, ServeAuthScope.WRITE)
     everything = _security(compiled_project, ServeAuth.TOKEN, ServeAuthScope.ALL)
 
-    assert "Every read" in (write.description or "")
+    assert "the published guide are served without them" in (write.description or "")
     assert "every interaction except reading this document" in (everything.description or "")
 
 

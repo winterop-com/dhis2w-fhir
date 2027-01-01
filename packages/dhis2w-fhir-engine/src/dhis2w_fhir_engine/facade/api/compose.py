@@ -137,6 +137,8 @@ def mount_facade(
             if router is routers.metadata
             else claim_submissions
             if router is routers.submissions
+            else reads
+            if router is routers.receipts
             else operations
         )
         if wanted:

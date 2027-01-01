@@ -79,6 +79,10 @@ if TYPE_CHECKING:
 
 router = APIRouter()
 
+#: The stored submissions, on fixed paths of their own: they hold people's answers, so every posture guards
+#: them, while the catch-alls below serve the published guide.
+receipts_router = APIRouter()
+
 
 class HonoredParameter(BaseModel):
     """One search parameter the facade applied, as the Bundle `self` link echoes it back."""
@@ -170,6 +174,25 @@ def parse_response_search(params: QueryParams) -> ParsedResponseSearch:
     return ParsedResponseSearch(ids=tuple(ids), questionnaires=tuple(questionnaires), honored=tuple(honored))
 
 
+@receipts_router.get(f"/{QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE}")
+async def search_receipts(request: Request) -> Response:
+    """Search the stored submissions, one page at a time."""
+    context = serve_context(request)
+    _require_served(QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE, context)
+    return await _search_receipts(request, context.spool, base_url(request))
+
+
+@receipts_router.get(f"/{QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE}/{{resource_id}}")
+async def read_receipt(request: Request, resource_id: str) -> Response:
+    """Answer one stored submission, in whichever state it now sits."""
+    context = serve_context(request)
+    _require_served(QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE, context)
+    receipt = await run_in_threadpool(context.spool.get, resource_id)
+    if receipt is None:
+        raise NotFoundError(QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE, resource_id)
+    return JSONResponse(content=receipt.response, media_type=FHIR_JSON_MEDIA_TYPE)
+
+
 @router.get("/{resource_type}")
 async def search_resource_type(request: Request, resource_type: str) -> Response:
     """Search one served resource type, from the DHIS2 instance for a register type and from the store otherwise."""
@@ -180,8 +203,6 @@ async def search_resource_type(request: Request, resource_type: str) -> Response
         return await search_register(request, resource_type)
     _require_served(resource_type, context)
     service_base = base_url(request)
-    if resource_type == QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE:
-        return await _search_receipts(request, context.spool, service_base)
     parsed = parse_store_search(request.query_params)
     entries = [
         _bundle_entry(service_base, entry.resource_type, entry.resource_id, entry.body)
@@ -262,18 +283,13 @@ def _receipt_page_url(service_base: str, honored: tuple[HonoredParameter, ...], 
 
 @router.get("/{resource_type}/{resource_id}")
 async def read_resource(request: Request, resource_type: str, resource_id: str) -> Response:
-    """Answer one resource: from the DHIS2 instance for a register type, from the store or the spool otherwise."""
+    """Answer one resource: from the DHIS2 instance for a register type, from the store otherwise."""
     from dhis2w_fhir_engine.facade.api.routes.register import read_registered_entity, register_resource_types
 
     context = serve_context(request)
     if resource_type in register_resource_types(request):
         return await read_registered_entity(request, resource_type, resource_id)
     _require_served(resource_type, context)
-    if resource_type == QUESTIONNAIRE_RESPONSE_RESOURCE_TYPE:
-        receipt = await run_in_threadpool(context.spool.get, resource_id)
-        if receipt is None:
-            raise NotFoundError(resource_type, resource_id)
-        return JSONResponse(content=receipt.response, media_type=FHIR_JSON_MEDIA_TYPE)
     entry = context.store.by_type_and_id(resource_type, resource_id)
     if entry is None:
         raise NotFoundError(resource_type, resource_id)

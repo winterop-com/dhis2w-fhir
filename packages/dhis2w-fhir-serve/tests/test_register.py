@@ -944,3 +944,66 @@ async def test_a_posture_that_names_nobody_reads_the_register_over_the_runtimes_
     assert answered.status_code == 200
     assert read.calls.last.request.headers["authorization"] == _RUNTIME_BASIC
     assert FACADE_PROVENANCE_HEADER.lower() not in read.calls.last.request.headers
+
+
+async def test_an_identifier_many_people_hold_is_answered_whole(live_client: httpx2.AsyncClient) -> None:
+    """Every page of a match set is read, so the total is how many matched."""
+    first = [_entity(f"Pers{number:07d}") for number in range(50)]
+    search = respx.get(f"{_HOST}/api/tracker/trackedEntities").mock(
+        side_effect=lambda request: httpx.Response(
+            200, json={"trackedEntities": first if request.url.params["page"] == "1" else [_entity("LastPerson1")]}
+        )
+    )
+    for entity in [*first, _entity("LastPerson1")]:
+        _read_route(entity, str(entity["trackedEntity"]))
+
+    body = (await live_client.get(f"/Patient?identifier={_NATIONAL_ID_SYSTEM}|Smith")).json()
+
+    assert body["total"] == 51
+    assert search.call_count == 2
+
+
+async def test_a_value_hundreds_hold_is_refused_as_an_identifier(live_client: httpx2.AsyncClient) -> None:
+    """A value that names more people than anybody reads names nobody."""
+    page = [_entity(f"Pers{number:07d}") for number in range(50)]
+    respx.get(f"{_HOST}/api/tracker/trackedEntities").mock(
+        return_value=httpx.Response(200, json={"trackedEntities": page})
+    )
+
+    refused = await live_client.get(f"/Patient?identifier={_NATIONAL_ID_SYSTEM}|Smith")
+
+    assert refused.status_code == 400
+    assert "names nobody" in refused.json()["issue"][0]["diagnostics"]
+
+
+@pytest.mark.parametrize("type_uid", ["TetNotServd1", SPECIMEN_TRACKED_ENTITY_TYPE_UID])
+async def test_an_evaluation_reads_who_the_register_serves(live_client: httpx2.AsyncClient, type_uid: str) -> None:
+    """An entity the register answers 404 for is not reached by naming it as an evaluation's context."""
+    _read_route(_entity() | {"trackedEntityType": type_uid}, _PERSON_UID)
+    context = {"kind": "registered", "resource_type": "Patient", "tracked_entity_uid": _PERSON_UID}
+
+    evaluated = await live_client.post(
+        "/facade/evaluate", json={"language": "fhirpath", "source": "identifier.value", "context": context}
+    )
+
+    assert (await live_client.get(f"/Patient/{_PERSON_UID}")).status_code == 404
+    assert evaluated.status_code == 404
+
+
+@pytest.mark.parametrize("listing", ["enrollments", "events"])
+async def test_a_record_is_read_for_a_type_this_register_serves(live_client: httpx2.AsyncClient, listing: str) -> None:
+    """A type outside `[serve.tracked_entities]` is outside its enrollments and events as well."""
+    _read_route(_entity() | {"trackedEntityType": "TetNotServd1"}, _PERSON_UID)
+
+    assert (await live_client.get(f"/facade/tracked-entities/{_PERSON_UID}/{listing}")).status_code == 404
+
+
+async def test_a_filter_value_reaches_dhis2_as_one_value(live_client: httpx2.AsyncClient) -> None:
+    """DHIS2 separates a filter's parts with `:` and `,`, so a value holding either is escaped."""
+    search = respx.get(f"{_HOST}/api/tracker/trackedEntities").mock(
+        return_value=httpx.Response(200, json={"trackedEntities": []})
+    )
+
+    await live_client.get(f"/Patient?identifier={_NATIONAL_ID_SYSTEM}|12/34:5")
+
+    assert search.calls[0].request.url.params["filter"] == f"{REGISTRATION_UNIQUE_ATTRIBUTE}:eq:12//34/:5"

@@ -282,6 +282,35 @@ test('a credential this server refuses brings the prompt back, wherever the refu
     expect(sent.at(-1)).toBe(EXPECTED_AUTHORIZATION)
 })
 
+test('a form being filled in comes back once its person has signed in again', async ({ page }) => {
+    const sent: string[] = []
+    await serveDhis2Posture(page)
+    await nameTheCaller(page, EXPECTED_AUTHORIZATION, { posture: 'dhis2', username: USERNAME, name: USERNAME })
+    await guardTheCapture(page, sent, 'Basic a-credential-nobody-holds')
+
+    await page.goto(`/#/forms/${AGGREGATE_FORM}`)
+    await page.getByLabel('DHIS2 username').fill(USERNAME)
+    await page.getByLabel('DHIS2 password').fill(PASSWORD)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await page.getByRole('button', { name: 'Fill with test data' }).click()
+    await expect(page.getByText('Filled with test data')).toBeVisible()
+    const typed = page.getByTestId('page-content').locator('input').first()
+    const answered = await typed.inputValue()
+    await page.getByRole('button', { name: 'Submit' }).click()
+    await expect(page.getByLabel('DHIS2 password')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Submit' })).toBeHidden()
+
+    await guardTheCapture(page, sent)
+    await page.getByLabel('DHIS2 username').fill(USERNAME)
+    await page.getByLabel('DHIS2 password').fill(PASSWORD)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+
+    await expect(page.getByRole('button', { name: 'Submit' })).toBeVisible()
+    expect(await typed.inputValue()).toBe(answered)
+    await page.getByRole('button', { name: 'Submit' }).click()
+    await expect(page.getByText('Not yet sent to this DHIS2 instance', { exact: true })).toBeVisible()
+})
+
 test('signing out forgets the credential and asks again', async ({ page }) => {
     const sent: string[] = []
     await serveDhis2Posture(page)

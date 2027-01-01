@@ -248,7 +248,7 @@ invocation, so it is stated once:
 host = "127.0.0.1"          # loopback: only this machine reaches the facade
 port = 8080                 # a local dev DHIS2 commonly owns 8080; 8090 is the usual way out
 auth = "none"               # none | token | dhis2 | jwt - who this facade serves
-auth_scope = "write"        # write gates submissions; all gates everything but /metadata
+auth_scope = "write"        # write gates people's data and the evaluator; all gates everything but /metadata
 strict_codes = false        # true refuses an answer whose code is outside the served terminology
 capture = true              # false serves the guide and receives nothing - the viewer posture
 delivery = "at-once"        # at-once | validate-only | hold - when a capture goes to DHIS2

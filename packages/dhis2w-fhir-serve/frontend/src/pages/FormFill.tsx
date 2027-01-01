@@ -35,6 +35,7 @@ import {
     trackedEntitySettings,
 } from '@/lib/uiconfig'
 import { FhirRequestError, mayHaveArrived, generateResponse, postQuestionnaireResponse, readResource } from '@/lib/api'
+import { holdWork } from '@/lib/auth'
 import { reloadedEnrollment, type EnrollmentOption } from '@/lib/enrollments'
 import {
     attributeOptionCombosOf,
@@ -452,6 +453,14 @@ export function FormFill() {
         setExistingPerson(null)
         clearStatedDates()
     }
+
+    // Answers nobody has submitted are kept behind the sign-in prompt, should the credential be refused.
+    useEffect(() => {
+        holdWork(Object.keys(answers).length > 0)
+        return () => {
+            holdWork(false)
+        }
+    }, [answers])
 
     // Which form is on screen, for a fill or a submission that answers after the page has moved on.
     const formOnScreen = useRef<string | null>(null)

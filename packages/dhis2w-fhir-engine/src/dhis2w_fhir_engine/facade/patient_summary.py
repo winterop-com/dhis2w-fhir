@@ -58,6 +58,10 @@ class SummaryDoses(BaseModel):
     """Every mapped stage this guide publishes no form for, once each, in the order they occurred."""
 
 
+#: The DHIS2 statuses of an event that has not taken place: no dose on one was given.
+_NOT_HELD_STATUSES = frozenset({"SCHEDULE", "OVERDUE", "SKIPPED"})
+
+
 def recorded_doses(
     record: TrackedEntityRecord, projection: RecordProjection, mapping: ImmunizationsMapping
 ) -> SummaryDoses:
@@ -70,7 +74,7 @@ def recorded_doses(
     doses: list[RecordedDose] = []
     unpublished: dict[str, None] = {}
     for event in record.events:
-        if event.program_stage_uid not in mapping.program_stages:
+        if event.program_stage_uid not in mapping.program_stages or event.status in _NOT_HELD_STATUSES:
             continue
         projected = projection.project_event(record, event)
         if projected.response is None:

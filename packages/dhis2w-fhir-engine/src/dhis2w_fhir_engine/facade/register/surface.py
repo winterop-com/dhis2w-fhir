@@ -142,6 +142,12 @@ class RegisterSurface(BaseModel):
         """The types one resource is served over, in the order a listing pages through them."""
         return tuple(served.uid for served in self.served_types if served.resource_type == resource_type)
 
+    def serves_type(self, tracked_entity_type_uid: str | None) -> bool:
+        """Whether this process answers about entities of one type; one DHIS2 states no type for is answered."""
+        return tracked_entity_type_uid is None or any(
+            served.uid == tracked_entity_type_uid for served in self.served_types
+        )
+
     def attribute_for_system(self, system: str) -> PublishedAttribute | None:
         """The search key one system names, or None when this surface holds no key under it."""
         for attribute in self.search_attributes:

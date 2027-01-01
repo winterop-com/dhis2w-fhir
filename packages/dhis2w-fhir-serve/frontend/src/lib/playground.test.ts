@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import { signIn, signOut } from '@/lib/auth'
 import type { CapabilityStatement } from '@/lib/fhir'
 import {
     AUTHORIZATION_PLACEHOLDER,
@@ -10,9 +11,12 @@ import {
     NO_SAMPLES,
     OPERATIONS_GROUP,
     playgroundPresets,
+    OPENING_REQUEST,
     prettyBody,
     presetShelves,
+    readHistory,
     READS_GROUP,
+    rememberSent,
     requestTarget,
     RESOURCE_ID_PLACEHOLDER,
     type PlaygroundRequest,
@@ -323,5 +327,24 @@ describe('declaredParameters offers what the path answers', () => {
 
     it('answers nothing-plus-_format with no capability yet', () => {
         expect(declaredParameters(null, '/Questionnaire').map((parameter) => parameter.name)).toEqual(['_format'])
+    })
+})
+
+describe('the requests a signed-in person sent', () => {
+    it('go with that person and never reach storage', () => {
+        const sent = { request: OPENING_REQUEST, status: 200 }
+        const stored: string[] = []
+        vi.stubGlobal('window', { localStorage: { getItem: () => null, setItem: (key: string) => stored.push(key) } })
+        signIn('Basic one', 'clerk')
+        rememberSent([], sent)
+
+        expect(readHistory()).toEqual([sent])
+
+        signOut()
+        signIn('Basic two', 'nurse')
+        expect(readHistory()).toEqual([])
+        expect(stored).toEqual([])
+        signOut()
+        vi.unstubAllGlobals()
     })
 })

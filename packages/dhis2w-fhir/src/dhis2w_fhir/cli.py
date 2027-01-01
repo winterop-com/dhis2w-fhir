@@ -2559,8 +2559,8 @@ def serve_command(
         typer.Option(
             "--auth-scope",
             help="How much of the surface the posture covers, overriding `\\[serve] auth_scope`. "
-            "`write` asks for credentials on `POST /QuestionnaireResponse` and leaves every read "
-            "open; `all` asks for them everywhere except `/metadata`, which stays open so a client "
+            "`write` asks for credentials on people's data and the evaluator, and leaves the published "
+            "guide open; `all` asks for them everywhere except `/metadata`, which stays open so a client "
             "can read the posture it has to meet.",
         ),
     ] = None,

@@ -169,6 +169,10 @@ export interface AuthState {
     identity: string | null
     /** True once something was refused with 401, which is what opens the prompt. */
     refused: boolean
+    /** Counts the people this page has been used by: a page drawn for one of them is not shown to the next. */
+    session: number
+    /** Whose unsaved work is kept behind the prompt, or null when there is none to come back to. */
+    resumes: { identity: string | null } | null
 }
 
 let state: AuthState = {
@@ -177,7 +181,18 @@ let state: AuthState = {
     authorization: null,
     identity: null,
     refused: false,
+    session: 0,
+    resumes: null,
 }
+
+/** Whether the page on screen holds work its person has not saved. */
+let workHeld = false
+
+/** Say whether the page on screen holds unsaved work, which a refused credential then leaves in place. */
+export function holdWork(held: boolean): void {
+    workHeld = held
+}
+
 const listeners = new Set<() => void>()
 
 function publish(next: AuthState): void {
@@ -211,12 +226,27 @@ export function setAuthPosture(posture: AuthPosture, issuer: string | null = nul
  * deployment secret's owner.
  */
 export function signIn(authorization: string, identity: string | null): void {
-    publish({ ...state, authorization, identity, refused: false })
+    const comesBack = state.resumes !== null && state.resumes.identity === identity
+    publish({
+        ...state,
+        authorization,
+        identity,
+        refused: false,
+        session: comesBack ? state.session : state.session + 1,
+        resumes: null,
+    })
 }
 
 /** Forget the credential this page held, which is what signing out is. */
 export function signOut(): void {
-    publish({ ...state, authorization: null, identity: null, refused: false })
+    publish({
+        ...state,
+        authorization: null,
+        identity: null,
+        refused: false,
+        session: state.session + 1,
+        resumes: null,
+    })
 }
 
 /**
@@ -227,7 +257,8 @@ export function signOut(): void {
  * dropped with it: a credential the server has just refused is not one to keep signing with.
  */
 export function reportUnauthenticated(): void {
-    publish({ ...state, authorization: null, identity: null, refused: true })
+    const resumes = state.resumes ?? (workHeld && state.authorization !== null ? { identity: state.identity } : null)
+    publish({ ...state, authorization: null, identity: null, refused: true, resumes })
 }
 
 /**
